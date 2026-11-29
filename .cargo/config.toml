@@ -6,3 +6,6 @@ runner = "wasmtime"
 
 [target.wasm32-wasip2]
 runner = "wasmtime"
+
+[target.wasm64-unknown-unknown]
+runner = "wasm-bindgen-test-runner"
