@@ -53,17 +53,28 @@ jobs:
           - name: wasm32-unknown-unknown
             runner: ubuntu-latest
             target: wasm32-unknown-unknown
+          - name: wasm32v1-none
+            runner: ubuntu-latest
+            target: wasm32v1-none
+            no_std: true
+            skip_tests: true
           - name: wasm32-wasip1
             runner: ubuntu-latest
             target: wasm32-wasip1
           - name: wasm32-wasip2
             runner: ubuntu-latest
             target: wasm32-wasip2
+          - name: wasm32-wasip3
+            runner: ubuntu-latest
+            target: wasm32-wasip3
+            toolchain: nightly
+            build_std: true
           - name: wasm64-unknown-unknown
             runner: ubuntu-26.04
             target: wasm64-unknown-unknown
             toolchain: nightly
             build_std: true
+            skip_rustup_target_add: true
     runs-on: ${{ matrix.runner }}
     env:
       TARGET_ARG: ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
@@ -93,7 +104,7 @@ jobs:
           cache-all-crates: true
           key: ${{ matrix.name }}
       - run: cargo update ${{ env.MINIMAL_VERSIONS_ARG }} ${{ env.IGNORE_RUST_VERSION_ARG }}
-      - if: matrix.target != '' && !matrix.build_std
+      - if: matrix.target != '' && matrix.skip_rustup_target_add != true
         run: rustup target add ${{ matrix.target }}
       - if: matrix.target == 'wasm32-unknown-unknown' || matrix.target == 'wasm64-unknown-unknown'
         run: |
@@ -104,12 +115,13 @@ jobs:
           fi
       - if: startsWith(matrix.target, 'wasm32-wasi')
         run: cargo install wasmtime-cli
-      - run: cargo build ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }}
       - run: cargo build ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }} --no-default-features
       - if: matrix.skip_tests != true
-        run: cargo test ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }}
-      - if: matrix.skip_tests != true
         run: cargo test ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }} --no-default-features
+      - if: matrix.no_std != true
+        run: cargo build ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }}
+      - if: matrix.skip_tests != true && matrix.no_std != true
+        run: cargo test ${{ env.TARGET_ARG }} ${{ env.BUILD_STD_ARG }}
 
   clippy:
     runs-on: ubuntu-latest

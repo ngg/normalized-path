@@ -319,7 +319,11 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(clippy::all, clippy::pedantic)]
 
-#[cfg(all(test, target_family = "wasm", target_os = "unknown"))]
+#[cfg(all(
+    test,
+    target_family = "wasm",
+    any(target_os = "unknown", target_os = "none")
+))]
 #[macro_use(test)]
 extern crate wasm_bindgen_test;
 
