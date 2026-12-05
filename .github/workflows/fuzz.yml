@@ -80,6 +80,11 @@ jobs:
           FORK: ${{ inputs.fork }}
           # Rust does not support AddressSanitizer on Windows ARM64.
           SANITIZER: ${{ runner.os == 'Windows' && runner.arch == 'ARM64' && 'none' || 'address' }}
+          # On Windows ARM64, rust-lld avoids padding the coverage counters, and
+          # the runtime thunk supplies libFuzzer's coverage markers without ASan.
+          RUSTFLAGS: >-
+            ${{ runner.os == 'Windows' && runner.arch == 'ARM64' &&
+            '-Clinker=rust-lld -Clink-arg=clang_rt.asan_dynamic_runtime_thunk-aarch64.lib' || '' }}
       - uses: actions/cache/save@v6
         if: always()
         with:
