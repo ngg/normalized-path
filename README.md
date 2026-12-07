@@ -10,6 +10,10 @@ See the [API documentation](https://docs.rs/normalized-path) for details and exa
 
 ## Changelog
 
+### 0.3.0 (YYYY-MM-DD; MSRV 1.88; Unicode 18.0.0)
+
+* **Breaking fix.** `PartialOrd::partial_cmp` and the ordering operators now panic when path elements have different case sensitivities, matching equality and `Ord::cmp`.
+
 ### 0.2.1 (2026-10-22; MSRV 1.88; Unicode 18.0.0)
 
 * Updated to Unicode 18.0.0 (normalization of previously assigned characters is unchanged).

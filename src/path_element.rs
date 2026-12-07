@@ -63,10 +63,9 @@ pub type PathElement<'a> = PathElementGeneric<'a, CaseSensitivity>;
 /// - [`CaseInsensitive`] -- compile-time case-insensitive (alias: [`PathElementCI`]).
 /// - [`CaseSensitivity`] -- runtime-selected (alias: [`PathElement`]).
 ///
-/// Equality, ordering, and hashing are based on the **normalized** form, so two
-/// `PathElementGeneric` values with different originals but the same normalized form
-/// are considered equal. Comparing or ordering elements with different case
-/// sensitivities will panic.
+/// Within one case sensitivity, equality, ordering, and hashing use the **normalized** form.
+/// Never compare elements with different case sensitivities. All equality and ordering
+/// comparisons between them panic.
 ///
 /// Where possible, the normalized and OS-compatible forms borrow from the original
 /// string to avoid allocation.
@@ -95,17 +94,12 @@ impl<S: core::fmt::Debug> core::fmt::Debug for PathElementGeneric<'_, S> {
 ///
 /// # Panics
 /// Panics if `self` and `other` have different [`CaseSensitivity`] values.
-/// Use [`PartialOrd`] for a non-panicking comparison that returns `None` on mismatch.
 impl<'a, S1, S2> PartialEq<PathElementGeneric<'a, S2>> for PathElementGeneric<'_, S1>
 where
     for<'s> CaseSensitivity: From<&'s S1> + From<&'s S2>,
 {
     fn eq(&self, other: &PathElementGeneric<'a, S2>) -> bool {
-        assert_eq!(
-            CaseSensitivity::from(&self.case_sensitivity),
-            CaseSensitivity::from(&other.case_sensitivity),
-            "comparing PathElements with different case sensitivity"
-        );
+        self.assert_same_case_sensitivity(other.case_sensitivity());
         self.normalized() == other.normalized()
     }
 }
@@ -113,19 +107,16 @@ where
 /// See [`PartialEq`] for panicking behavior on case sensitivity mismatch.
 impl<S> Eq for PathElementGeneric<'_, S> where for<'s> CaseSensitivity: From<&'s S> {}
 
-/// Compares by `normalized()`. Returns `None` if the two elements have
-/// different `CaseSensitivity` values.
+/// Returns `Some` of the ordering of the normalized forms.
+///
+/// # Panics
+/// Panics if `self` and `other` have different [`CaseSensitivity`] values.
 impl<'a, S1, S2> PartialOrd<PathElementGeneric<'a, S2>> for PathElementGeneric<'_, S1>
 where
     for<'s> CaseSensitivity: From<&'s S1> + From<&'s S2>,
 {
     fn partial_cmp(&self, other: &PathElementGeneric<'a, S2>) -> Option<core::cmp::Ordering> {
-        if CaseSensitivity::from(&self.case_sensitivity)
-            != CaseSensitivity::from(&other.case_sensitivity)
-        {
-            return None;
-        }
-        Some(self.normalized().cmp(other.normalized()))
+        Some(self.cmp_normalized(other))
     }
 }
 
@@ -133,20 +124,12 @@ where
 ///
 /// # Panics
 /// Panics if `self` and `other` have different [`CaseSensitivity`] values.
-/// This can only happen with the runtime-dynamic [`PathElement`] type alias.
-/// The typed aliases [`PathElementCS`] and [`PathElementCI`] always have
-/// matching sensitivity, so they never panic.
 impl<S> Ord for PathElementGeneric<'_, S>
 where
     for<'s> CaseSensitivity: From<&'s S>,
 {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        assert_eq!(
-            CaseSensitivity::from(&self.case_sensitivity),
-            CaseSensitivity::from(&other.case_sensitivity),
-            "comparing PathElements with different case sensitivity"
-        );
-        self.normalized().cmp(other.normalized())
+        self.cmp_normalized(other)
     }
 }
 
@@ -477,6 +460,23 @@ where
     /// ```
     pub fn case_sensitivity(&self) -> CaseSensitivity {
         CaseSensitivity::from(&self.case_sensitivity)
+    }
+
+    #[track_caller]
+    fn assert_same_case_sensitivity(&self, other: CaseSensitivity) {
+        assert_eq!(
+            self.case_sensitivity(),
+            other,
+            "comparing PathElements with different case sensitivity"
+        );
+    }
+
+    fn cmp_normalized<T>(&self, other: &PathElementGeneric<'_, T>) -> core::cmp::Ordering
+    where
+        for<'s> CaseSensitivity: From<&'s T>,
+    {
+        self.assert_same_case_sensitivity(other.case_sensitivity());
+        self.normalized().cmp(other.normalized())
     }
 }
 
@@ -1166,16 +1166,26 @@ mod tests {
     #[test]
     fn path_element_partial_ord_cross_lifetime() {
         let owned = PathElementCS::new("apple").unwrap().into_owned();
-        let input = "banana";
-        let borrowed = PathElementCS::new(Cow::Borrowed(input)).unwrap();
+        let input = "banana".to_string();
+        let borrowed = PathElementCS::new(input.as_str()).unwrap();
         assert!(owned < borrowed);
+        assert_eq!(owned.partial_cmp(&borrowed), Some(owned.cmp(&borrowed)));
     }
 
     #[test]
-    fn path_element_partial_ord_none_on_mixed_dynamic_case_sensitivity() {
+    #[should_panic(expected = "different case sensitivity")]
+    fn path_element_partial_cmp_panics_on_mixed_dynamic_case_sensitivity() {
         let a = PathElement::new("hello", CaseSensitive).unwrap();
         let b = PathElement::new("hello", CaseInsensitive).unwrap();
-        assert_eq!(a.partial_cmp(&b), None);
+        let _ = a.partial_cmp(&b);
+    }
+
+    #[test]
+    #[should_panic(expected = "different case sensitivity")]
+    fn path_element_cmp_panics_on_mixed_dynamic_case_sensitivity() {
+        let a = PathElement::new_cs("hello").unwrap();
+        let b = PathElement::new_ci("hello").unwrap();
+        let _ = a.cmp(&b);
     }
 
     #[test]
@@ -1295,20 +1305,22 @@ mod tests {
         assert_eq!(ci.case_sensitivity(), CaseSensitivity::Insensitive);
     }
 
-    // --- PartialOrd returns None on mismatch ---
+    // --- Runtime PartialOrd ---
 
     #[test]
     fn partial_ord_dyn_same_case_sensitivity() {
         let a = PathElement::new("apple", CaseSensitive).unwrap();
         let b = PathElement::new("banana", CaseSensitive).unwrap();
         assert!(a < b);
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
     }
 
     #[test]
-    fn partial_ord_dyn_none_on_mismatch() {
+    #[should_panic(expected = "different case sensitivity")]
+    fn partial_ord_dyn_lt_panics_on_mismatch() {
         let a = PathElement::new("hello", CaseSensitive).unwrap();
         let b = PathElement::new("hello", CaseInsensitive).unwrap();
-        assert_eq!(a.partial_cmp(&b), None);
+        let _ = a < b;
     }
 
     // --- TryFrom error returns original ---
@@ -1383,19 +1395,43 @@ mod tests {
     }
 
     #[test]
-    fn partial_ord_cs_vs_ci_none() {
-        let cs = PathElementCS::new("hello").unwrap();
-        let ci = PathElementCI::new("hello").unwrap();
-        assert_eq!(cs.partial_cmp(&ci), None);
-        assert_eq!(ci.partial_cmp(&cs), None);
+    fn partial_ord_ci_vs_dyn_same_case_sensitivity() {
+        let ci = PathElementCI::new("Hello").unwrap();
+        let dyn_ci = PathElement::new_ci("hello").unwrap();
+        assert_eq!(ci.partial_cmp(&dyn_ci), Some(core::cmp::Ordering::Equal));
+        assert_eq!(dyn_ci.partial_cmp(&ci), Some(core::cmp::Ordering::Equal));
     }
 
     #[test]
-    fn partial_ord_cs_vs_dyn_ci_none() {
+    #[should_panic(expected = "different case sensitivity")]
+    fn partial_ord_cs_vs_ci_panics() {
+        let cs = PathElementCS::new("hello").unwrap();
+        let ci = PathElementCI::new("hello").unwrap();
+        let _ = cs.partial_cmp(&ci);
+    }
+
+    #[test]
+    #[should_panic(expected = "different case sensitivity")]
+    fn partial_ord_ci_vs_cs_panics() {
+        let ci = PathElementCI::new("hello").unwrap();
+        let cs = PathElementCS::new("hello").unwrap();
+        let _ = ci >= cs;
+    }
+
+    #[test]
+    #[should_panic(expected = "different case sensitivity")]
+    fn partial_ord_cs_vs_dyn_ci_panics() {
         let cs = PathElementCS::new("hello").unwrap();
         let dyn_ci = PathElement::new_ci("hello").unwrap();
-        assert_eq!(cs.partial_cmp(&dyn_ci), None);
-        assert_eq!(dyn_ci.partial_cmp(&cs), None);
+        let _ = cs > dyn_ci;
+    }
+
+    #[test]
+    #[should_panic(expected = "different case sensitivity")]
+    fn partial_ord_dyn_ci_vs_cs_panics() {
+        let dyn_ci = PathElement::new_ci("hello").unwrap();
+        let cs = PathElementCS::new("hello").unwrap();
+        let _ = dyn_ci <= cs;
     }
 
     // --- from_bytes ---

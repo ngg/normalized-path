@@ -293,10 +293,11 @@
 //! assert_eq!(tree.len(), 1);
 //! ```
 //!
-//! The runtime-dynamic [`PathElement`] works in ordered collections too.  Elements in
-//! one collection must use the same case sensitivity: equality comparisons and total
-//! ordering ([`Ord`]) panic when sensitivities differ, while
-//! [`PartialOrd::partial_cmp()`] returns `None`.
+//! The runtime-dynamic [`PathElement`] works in ordered collections too. Use one case
+//! sensitivity per collection, including for lookups. Never compare elements with
+//! different sensitivities. Equality, ordering operators, [`Ord::cmp`], and
+//! [`PartialOrd::partial_cmp`] all panic on a mismatch. When the sensitivity is chosen
+//! at runtime, check [`PathElement::case_sensitivity`] before comparing.
 //!
 //! ```
 //! # use std::collections::BTreeSet;
