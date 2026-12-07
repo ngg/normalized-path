@@ -11,11 +11,10 @@
 //!
 //! - The normalization procedure is identical on every platform -- the same input
 //!   always produces the same normalized bytes regardless of the host OS.
-//! - In case-sensitive mode, if any supported OS considers two names equivalent on a
-//!   case-sensitive filesystem (e.g. NFC vs NFD on macOS), they normalize to the same
-//!   value.  In case-insensitive mode, if any supported OS considers two names
-//!   equivalent on either a case-sensitive or case-insensitive filesystem, they
-//!   normalize to the same value.
+//! - Subject to the non-goals below, case-sensitive normalization produces the
+//!   same value for names a supported case-sensitive filesystem treats as
+//!   equivalent (e.g. NFC vs NFD on macOS). Case-insensitive normalization
+//!   extends this guarantee to case-insensitive filesystems.
 //! - The normalized form is always in NFC (Unicode Normalization Form C), the
 //!   most widely used and compact canonical form.
 //! - Normalization is idempotent: normalizing an already-normalized name always
@@ -43,10 +42,15 @@
 //!   platforms the filesystem may require names in Unicode Stream-Safe Text Format
 //!   which the OS-compatible form does not enforce.
 //! - Windows 8.3 short file names (e.g. `PROGRA~1`) are not handled.
-//! - Visually similar names are not necessarily considered equal.  For example,
-//!   a regular space (U+0020) and a non-breaking space (U+00A0) produce different
-//!   normalized forms despite looking identical, and the ligature `ﬁ` (U+FB01) is
-//!   distinct from the two-character sequence `fi`.
+//! - In both case-sensitivity modes, the equivalence guarantee excludes filename
+//!   matches that depend on Unicode compatibility normalization (NFKC or NFKD).
+//!   For example, `①.txt` and `1.txt` have different normalized forms. OpenZFS
+//!   datasets with `normalization=formKC` or `normalization=formKD` use
+//!   compatibility normalization for filename lookup.
+//! - Visually similar names can have different normalized forms. For example, a
+//!   regular space (U+0020) and a non-breaking space (U+00A0) differ when they
+//!   occur inside a name. The case-sensitive normalized form preserves the
+//!   ligature `ﬁ` (U+FB01). In case-insensitive mode, case folding expands it to `fi`.
 //! - Fullwidth and ASCII variants of the same character (e.g. `Ａ` vs `A`) are
 //!   deliberately normalized to the same form.  Users who need to distinguish
 //!   them cannot use this crate.
