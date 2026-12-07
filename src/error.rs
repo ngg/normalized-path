@@ -5,14 +5,8 @@ use alloc::string::String;
 /// See [`Error`] for the full error type, which also carries the original input string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// The name is empty (or becomes empty after whitespace trimming).
+    /// The path element is empty after normalization (including `.` and `..`).
     Empty,
-
-    /// The name is `.`, the current directory marker.
-    CurrentDirectoryMarker,
-
-    /// The name is `..`, the parent directory marker.
-    ParentDirectoryMarker,
 
     /// The name contains a forward slash (`/`), which is a path separator.
     ContainsForwardSlash,
@@ -45,19 +39,23 @@ pub enum ErrorKind {
 impl core::fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Empty => f.write_str("empty path element"),
-            Self::CurrentDirectoryMarker => f.write_str("current directory marker"),
-            Self::ParentDirectoryMarker => f.write_str("parent directory marker"),
-            Self::ContainsForwardSlash => f.write_str("contains forward slash"),
-            Self::ContainsNullByte => f.write_str("contains null byte"),
-            Self::ContainsControlCharacter => f.write_str("contains control character"),
-            Self::ContainsBom => f.write_str("contains BOM"),
-            Self::InvalidUtf8 => f.write_str("invalid UTF-8"),
-            Self::ContainsUnassignedChar => f.write_str("contains unassigned character"),
-            #[cfg(any(target_vendor = "apple", docsrs))]
-            Self::GetFileSystemRepresentationError => {
-                f.write_str("CFStringGetFileSystemRepresentation failed")
+            Self::Empty => {
+                f.write_str("path element is empty after normalization (including . and ..)")
             }
+            Self::ContainsForwardSlash => f.write_str("path element contains a forward slash"),
+            Self::ContainsNullByte => f.write_str("path element contains a null byte"),
+            Self::ContainsControlCharacter => {
+                f.write_str("path element contains a control character")
+            }
+            Self::ContainsBom => f.write_str("path element contains a BOM"),
+            Self::InvalidUtf8 => f.write_str("path element contains invalid UTF-8"),
+            Self::ContainsUnassignedChar => {
+                f.write_str("path element contains an unassigned character")
+            }
+            #[cfg(any(target_vendor = "apple", docsrs))]
+            Self::GetFileSystemRepresentationError => f.write_str(
+                "path element conversion with CFStringGetFileSystemRepresentation failed",
+            ),
         }
     }
 }
@@ -74,8 +72,8 @@ impl core::fmt::Display for ErrorKind {
 /// assert_eq!(PathElementCS::new("a/b").unwrap_err().original, "a/b");
 ///
 /// assert_eq!(PathElementCS::new("").unwrap_err().kind, ErrorKind::Empty);
-/// assert_eq!(PathElementCS::new(".").unwrap_err().kind, ErrorKind::CurrentDirectoryMarker);
-/// assert_eq!(PathElementCS::new("..").unwrap_err().kind, ErrorKind::ParentDirectoryMarker);
+/// assert_eq!(PathElementCS::new(".").unwrap_err().kind, ErrorKind::Empty);
+/// assert_eq!(PathElementCS::new("..").unwrap_err().kind, ErrorKind::Empty);
 /// assert_eq!(PathElementCS::new("a/b").unwrap_err().kind, ErrorKind::ContainsForwardSlash);
 /// assert_eq!(PathElementCS::new("a\0b").unwrap_err().kind, ErrorKind::ContainsNullByte);
 /// assert_eq!(PathElementCS::new("a\x01b").unwrap_err().kind, ErrorKind::ContainsControlCharacter);
@@ -134,45 +132,52 @@ mod tests {
 
     #[test]
     fn error_kind_display() {
-        assert_eq!(ErrorKind::Empty.to_string(), "empty path element");
         assert_eq!(
-            ErrorKind::CurrentDirectoryMarker.to_string(),
-            "current directory marker"
-        );
-        assert_eq!(
-            ErrorKind::ParentDirectoryMarker.to_string(),
-            "parent directory marker"
+            ErrorKind::Empty.to_string(),
+            "path element is empty after normalization (including . and ..)"
         );
         assert_eq!(
             ErrorKind::ContainsForwardSlash.to_string(),
-            "contains forward slash"
+            "path element contains a forward slash"
         );
         assert_eq!(
             ErrorKind::ContainsNullByte.to_string(),
-            "contains null byte"
+            "path element contains a null byte"
         );
         assert_eq!(
             ErrorKind::ContainsControlCharacter.to_string(),
-            "contains control character"
+            "path element contains a control character"
         );
-        assert_eq!(ErrorKind::ContainsBom.to_string(), "contains BOM");
-        assert_eq!(ErrorKind::InvalidUtf8.to_string(), "invalid UTF-8");
+        assert_eq!(
+            ErrorKind::ContainsBom.to_string(),
+            "path element contains a BOM"
+        );
+        assert_eq!(
+            ErrorKind::InvalidUtf8.to_string(),
+            "path element contains invalid UTF-8"
+        );
         assert_eq!(
             ErrorKind::ContainsUnassignedChar.to_string(),
-            "contains unassigned character"
+            "path element contains an unassigned character"
         );
     }
 
     #[test]
     fn error_display_with_original() {
         let err = Error::new(ErrorKind::ContainsForwardSlash, "a/b");
-        assert_eq!(format!("{err}"), "contains forward slash: \"a/b\"");
+        assert_eq!(
+            format!("{err}"),
+            "path element contains a forward slash: \"a/b\""
+        );
     }
 
     #[test]
     fn error_display_empty_original() {
         let err = Error::new(ErrorKind::Empty, "");
-        assert_eq!(format!("{err}"), "empty path element");
+        assert_eq!(
+            format!("{err}"),
+            "path element is empty after normalization (including . and ..)"
+        );
     }
 
     #[test]
@@ -200,14 +205,14 @@ mod tests {
     #[test]
     fn path_element_error_dot() {
         let err = crate::PathElementCI::new(".").unwrap_err();
-        assert_eq!(err.kind, ErrorKind::CurrentDirectoryMarker);
+        assert_eq!(err.kind, ErrorKind::Empty);
         assert_eq!(err.original, ".");
     }
 
     #[test]
     fn path_element_error_dotdot() {
         let err = crate::PathElementCS::new("..").unwrap_err();
-        assert_eq!(err.kind, ErrorKind::ParentDirectoryMarker);
+        assert_eq!(err.kind, ErrorKind::Empty);
         assert_eq!(err.original, "..");
     }
 

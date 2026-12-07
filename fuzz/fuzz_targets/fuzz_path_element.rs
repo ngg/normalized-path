@@ -142,31 +142,49 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     check("nfc", &nfc(input));
     check("map_fullwidth", &map_fullwidth(input));
     check("unmap_fullwidth", &unmap_fullwidth(input));
+
+    // Applying an OS mapping to the original spelling must preserve its normalized form.
     check(
         "windows_compatible_from_normalized_cs",
-        &*windows_compatible_from_normalized_cs(input),
+        &windows_compatible_from_normalized_cs(input),
     );
     check(
         "apple_compatible_from_normalized_cs",
-        &*apple_compatible_from_normalized_cs(input).unwrap(),
+        &apple_compatible_from_normalized_cs(input).unwrap(),
     );
     #[cfg(target_vendor = "apple")]
     check(
         "apple_compatible_from_normalized_cs_fallback",
-        &*apple_compatible_from_normalized_cs_fallback(input),
+        &apple_compatible_from_normalized_cs_fallback(input),
     );
 
-    let trimmed = input.trim();
-    if normalize_cs(trimmed).is_ok() {
-        check("trim", trimmed);
-    }
+    check("trim", input.trim());
+    check(
+        "trim_periods_and_whitespace",
+        input
+            .trim_start_matches(is_whitespace)
+            .trim_end_matches(|c| matches!(c, '.' | '．') || is_whitespace(c)),
+    );
 
-    let trimmed_ws = input.trim_matches(is_whitespace);
-    if normalize_cs(trimmed_ws).is_ok() {
-        check("trim_whitespace", trimmed_ws);
-    }
+    let suffix_chars = ['.', '．', ' ', '\u{00A0}', '\u{2003}', '\u{3000}'];
+    let mut with_suffix = input.to_owned();
+    with_suffix.extend(
+        data.iter()
+            .map(|&byte| suffix_chars[usize::from(byte) % suffix_chars.len()]),
+    );
+    check("trailing_periods_and_whitespace", &with_suffix);
 
-    if cs == CaseSensitivity::Insensitive {
+    if cs == CaseSensitivity::Sensitive {
+        let from_normalized = PathElement::new(normalized, cs)
+            .expect("assertion error: new failed on case-sensitive normalized output");
+        assert_eq!(
+            pe.os_compatible(),
+            from_normalized.os_compatible(),
+            "os_compatible differs after case-sensitive normalization\n\
+             input: {input:?}\n\
+             normalized: {normalized:?}"
+        );
+    } else {
         // fixup_case_fold() consumes case-folded NFD directly, so case folding must preserve NFD.
         let folded_nfd_input = case_fold(&nfd_input);
         assert_eq!(
@@ -181,14 +199,12 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         // Post-case-fold fixup is only applied in CI mode.
         check("fixup_case_fold", &fixup_case_fold(input));
 
-        // CS normalization is a subset of CI (everything except case folding
-        // and Turkish İ mapping), so normalize_cs fed back into CI
-        // should produce the same result.
-        let cs_normalized = normalize_cs(input).unwrap();
+        // Applying CS normalization first must give the same result in CI.
+        let cs_normalized =
+            normalize_cs(input).expect("accepted input failed case-sensitive normalization");
         check("normalize_sensitive", &cs_normalized);
 
-        // Applying NFD → case fold → Turkish İ mapping → NFC to a CS-normalized
-        // input should produce the same result as CI normalization directly.
+        // Compare the standalone CI stage with the constructor.
         let ci_from_cs = normalize_ci_from_normalized_cs(&cs_normalized);
         assert_eq!(
             normalized, ci_from_cs,

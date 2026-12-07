@@ -13,6 +13,7 @@ See the [API documentation](https://docs.rs/normalized-path) for details and exa
 ### 0.3.0 (YYYY-MM-DD; MSRV 1.88; Unicode 18.0.0)
 
 * **Breaking fix.** `PartialOrd::partial_cmp` and the ordering operators now panic when path elements have different case sensitivities, matching equality and `Ord::cmp`.
+* **Breaking fix.** Normalization strips mixed runs of trailing periods and whitespace after fullwidth-to-ASCII mapping. `ErrorKind::Empty` now also covers `.` and `..`, replacing `CurrentDirectoryMarker` and `ParentDirectoryMarker`.
 
 ### 0.2.1 (2026-10-22; MSRV 1.88; Unicode 18.0.0)
 

@@ -797,6 +797,23 @@ mod tests {
         assert_eq!(pe.normalized(), "hello");
     }
 
+    #[test]
+    fn mixed_suffix_is_trimmed_in_both_modes_and_os_compatible_form() {
+        let input = "Cafe\u{0301}. \u{00A0}． ";
+        let cs = PathElementCS::new(input).unwrap();
+        let ci = PathElementCI::new(input).unwrap();
+        assert_eq!(cs.original(), input);
+        assert_eq!(ci.original(), input);
+        assert_eq!(cs.normalized(), "Café");
+        assert_eq!(ci.normalized(), "café");
+        assert_eq!(cs.os_compatible(), ci.os_compatible());
+
+        let from_normalized = PathElementCS::new(cs.normalized()).unwrap();
+        assert_eq!(from_normalized.os_compatible(), cs.os_compatible());
+        let from_os_compatible = PathElementCS::new(cs.os_compatible()).unwrap();
+        assert_eq!(from_os_compatible.normalized(), cs.normalized());
+    }
+
     // CS "nul.e\u{0301}": normalized="nul.é" (NFC), os_compatible is platform-dependent.
     // Windows: "\u{FF4E}ul.é" (reserved name), Apple: "nul.e\u{0301}" (NFD), Linux: "nul.é".
     #[test]
@@ -1046,18 +1063,12 @@ mod tests {
 
     #[test]
     fn new_rejects_dot() {
-        assert_eq!(
-            PathElementCS::new(".").unwrap_err().kind,
-            ErrorKind::CurrentDirectoryMarker
-        );
+        assert_eq!(PathElementCS::new(".").unwrap_err().kind, ErrorKind::Empty);
     }
 
     #[test]
     fn new_rejects_dotdot() {
-        assert_eq!(
-            PathElementCS::new("..").unwrap_err().kind,
-            ErrorKind::ParentDirectoryMarker
-        );
+        assert_eq!(PathElementCS::new("..").unwrap_err().kind, ErrorKind::Empty);
     }
 
     #[test]
@@ -1541,7 +1552,7 @@ mod tests {
     fn from_bytes_rejects_dot() {
         assert_eq!(
             PathElementCS::from_bytes(b"." as &[u8]).unwrap_err().kind,
-            ErrorKind::CurrentDirectoryMarker
+            ErrorKind::Empty
         );
     }
 
@@ -1549,7 +1560,7 @@ mod tests {
     fn from_bytes_rejects_dotdot() {
         assert_eq!(
             PathElementCS::from_bytes(b".." as &[u8]).unwrap_err().kind,
-            ErrorKind::ParentDirectoryMarker
+            ErrorKind::Empty
         );
     }
 
@@ -1720,7 +1731,7 @@ mod os_str_tests {
             PathElementCS::from_os_str(OsStr::new("."))
                 .unwrap_err()
                 .kind,
-            ErrorKind::CurrentDirectoryMarker
+            ErrorKind::Empty
         );
     }
 
@@ -1730,7 +1741,7 @@ mod os_str_tests {
             PathElementCS::from_os_str(OsStr::new(".."))
                 .unwrap_err()
                 .kind,
-            ErrorKind::ParentDirectoryMarker
+            ErrorKind::Empty
         );
     }
 

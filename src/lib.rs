@@ -32,8 +32,8 @@
 //! **Non-goals:**
 //!
 //! - Not every name that a particular OS accepts is considered valid.  Non-UTF-8
-//!   byte sequences, names that normalize to empty (e.g. whitespace-only), and
-//!   names that normalize to `.` or `..` (e.g. `" .. "`) are always rejected.
+//!   byte sequences and names that are empty after normalization (including
+//!   whitespace-only names, `.` and `..`) are always rejected.
 //! - A name taken directly from the OS may produce a different OS-compatible form
 //!   after normalization.  For example, a file named `" hello.txt"` (leading space)
 //!   will have the space trimmed, so its OS-compatible form is `"hello.txt"`.
@@ -44,7 +44,7 @@
 //! - Windows 8.3 short file names (e.g. `PROGRA~1`) are not handled.
 //! - In both case-sensitivity modes, the equivalence guarantee excludes filename
 //!   matches that depend on Unicode compatibility normalization (NFKC or NFKD).
-//!   For example, `①.txt` and `1.txt` have different normalized forms. OpenZFS
+//!   For example, `①.txt` and `1.txt` have different normalized forms. `OpenZFS`
 //!   datasets with `normalization=formKC` or `normalization=formKD` use
 //!   compatibility normalization for filename lookup.
 //! - Visually similar names can have different normalized forms. For example, a
@@ -87,22 +87,22 @@
 //!    NFD input and an NFC input must produce the same result.  Decomposing first
 //!    ensures combining marks are in canonical order before subsequent steps.
 //!
-//! 2. **Whitespace trimming** -- strips leading and trailing characters with the Unicode
-//!    `White_Space` property (excluding control characters, which validation rejects).
-//!    Many applications strip leading/trailing whitespace silently.
-//!
-//! 3. **Fullwidth-to-ASCII mapping** -- maps fullwidth forms (U+FF01--U+FF5E) to their
+//! 2. **Fullwidth-to-ASCII mapping** -- maps fullwidth forms (U+FF01--U+FF5E) to their
 //!    ASCII equivalents (U+0021--U+007E).  The Windows OS-compatibility step (see below)
 //!    maps certain ASCII characters to fullwidth to avoid Windows restrictions.  This
 //!    step ensures that the OS-compatible form normalizes back to the same value.
 //!
-//! 4. **Validation** -- rejects empty strings, `.`, `..`, names containing `/`,
-//!    null bytes (`\0`), characters with the Unicode `Control` general category, BOM (U+FEFF), and unassigned
-//!    Unicode characters.  The first group is universally special on all OSes and
-//!    cannot be used as regular names.  Control characters are invisible, can break
-//!    terminals and tools, and some OSes reject or silently drop them.  Unassigned
-//!    characters are rejected to ensure normalization stability across Unicode
-//!    versions (see [Unicode version](#unicode-version)).
+//! 3. **Edge trimming** -- strips leading non-control Unicode `White_Space` and
+//!    the entire trailing run of ASCII periods and non-control Unicode `White_Space`.
+//!    For example, `"report. ."` and `"report． "` both normalize to `"report"`.
+//!
+//! 4. **Validation** -- rejects names that are empty after trimming (including `.`
+//!    and `..`), names containing `/`, null bytes (`\0`), characters with the Unicode
+//!    `Control` general category, BOM (U+FEFF), and unassigned Unicode characters.
+//!    Control characters are invisible and can break terminals and tools. Some
+//!    OSes reject or silently drop them. Unassigned characters are rejected to
+//!    ensure normalization stability across Unicode versions (see [Unicode
+//!    version](#unicode-version)).
 //!
 //! 5. **NFC composition** -- canonical composition to produce the compact, standard form.
 //!
@@ -162,8 +162,8 @@
 //! - **Windows**: the characters and patterns listed in the Windows
 //!   [naming conventions](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)
 //!   are handled by mapping them to visually similar fullwidth Unicode equivalents:
-//!   forbidden characters (`< > : " \ | ? *`), the final trailing dot, and the first
-//!   character of reserved device names (CON, PRN, AUX, NUL, COM0--COM9, LPT0--LPT9,
+//!   forbidden characters (`< > : " \ | ? *`) and the first character of
+//!   reserved device names (CON, PRN, AUX, NUL, COM0--COM9, LPT0--LPT9,
 //!   and their superscript-digit variants).
 //! - **Apple platforms**: converted using [`CFStringGetFileSystemRepresentation`](https://developer.apple.com/documentation/corefoundation/cfstringgetfilesystemrepresentation(_:_:_:))
 //!   as recommended by Apple's documentation (produces a representation similar to NFD).

@@ -136,17 +136,18 @@ fn is_removed_greek_mark(c: char) -> bool {
 
 /// Normalize a plaintext path element name case-sensitively.
 ///
-/// Pipeline: NFD → whitespace trimming → fullwidth mapping →
+/// Pipeline: NFD → fullwidth mapping → edge trimming →
 /// validation → NFC.
 ///
 /// # Errors
 /// Returns an error if the name is invalid.
 pub fn normalize_cs(name: &str) -> ResultKind<Cow<'_, str>> {
     let s = nfd(name);
-    let s = s.trim_matches(|c| is_whitespace(c) && !is_control(c));
-    let s = map_fullwidth(s);
-    validate_path_element(&s)?;
-    let s = nfc(&s);
+    let s = map_fullwidth(&s);
+    let s = s.trim_start_matches(|c| is_whitespace(c) && !is_control(c));
+    let s = s.trim_end_matches(|c| c == '.' || (is_whitespace(c) && !is_control(c)));
+    validate_path_element(s)?;
+    let s = nfc(s);
     debug_assert!(validate_path_element(&s).is_ok());
     Ok(cow(s.chars(), name))
 }
@@ -168,17 +169,14 @@ pub fn normalize_ci_from_normalized_cs(cs_normalized: &str) -> Cow<'_, str> {
 
 /// Validate a normalized path element name.
 ///
-/// Rejects empty strings, `.`, `..`, names containing `/`, `\0`, control
-/// Unicode `Control` characters, BOM (U+FEFF), or unassigned Unicode characters.
+/// Rejects empty strings and names containing `/`, `\0`, Unicode `Control`
+/// characters, BOM (U+FEFF), or unassigned Unicode characters.
 ///
 /// # Errors
 /// Returns an error if the name is invalid.
 pub fn validate_path_element(name: &str) -> ResultKind<()> {
-    match name {
-        "" => return Err(ErrorKind::Empty),
-        "." => return Err(ErrorKind::CurrentDirectoryMarker),
-        ".." => return Err(ErrorKind::ParentDirectoryMarker),
-        _ => {}
+    if name.is_empty() {
+        return Err(ErrorKind::Empty);
     }
     for c in name.chars() {
         match c {
@@ -623,18 +621,44 @@ mod tests {
     }
 
     #[test]
-    fn normalize_empty_rejected() {
-        assert_eq!(normalize_cs(""), Err(ErrorKind::Empty));
+    fn normalize_empty_and_all_suffix_names_rejected() {
+        for input in ["", "  ", ".", "..", ".. ", "...", ". .", "．\u{00A0}．"] {
+            assert_eq!(normalize_cs(input), Err(ErrorKind::Empty), "{input:?}");
+        }
     }
 
     #[test]
-    fn normalize_dot_rejected() {
-        assert_eq!(normalize_cs("."), Err(ErrorKind::CurrentDirectoryMarker));
+    fn normalize_trims_mixed_trailing_periods_and_whitespace() {
+        for input in ["report.", "report. . ", "　report .\u{00A0}．"] {
+            assert_eq!(normalize_cs(input).unwrap(), "report", "{input:?}");
+        }
     }
 
     #[test]
-    fn normalize_dotdot_rejected() {
-        assert_eq!(normalize_cs(".."), Err(ErrorKind::ParentDirectoryMarker));
+    fn normalize_preserves_other_punctuation_and_nontrailing_periods() {
+        for input in [
+            ".gitignore",
+            "a.b",
+            "Draft…",
+            "file․",
+            "file‥",
+            "file﹒",
+            "file︙",
+            "file︰",
+            "file。",
+        ] {
+            assert_eq!(normalize_cs(input).unwrap(), input);
+        }
+    }
+
+    #[test]
+    fn normalize_rejects_control_in_trailing_periods_and_whitespace() {
+        for input in ["report.\t", "report\t ."] {
+            assert_eq!(
+                normalize_cs(input),
+                Err(ErrorKind::ContainsControlCharacter)
+            );
+        }
     }
 
     #[test]
@@ -660,22 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_dot_rejected() {
-        assert_eq!(
-            validate_path_element("."),
-            Err(ErrorKind::CurrentDirectoryMarker)
-        );
-    }
-
-    #[test]
-    fn validate_dotdot_rejected() {
-        assert_eq!(
-            validate_path_element(".."),
-            Err(ErrorKind::ParentDirectoryMarker)
-        );
-    }
-
-    #[test]
     fn validate_slash_rejected() {
         assert_eq!(
             validate_path_element("a/b"),
@@ -694,8 +702,10 @@ mod tests {
     }
 
     #[test]
-    fn validate_triple_dot() {
-        assert!(validate_path_element("...").is_ok());
+    fn validate_accepts_periods() {
+        for name in [".", "..", "..."] {
+            assert!(validate_path_element(name).is_ok());
+        }
     }
 
     #[test]

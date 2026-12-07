@@ -76,21 +76,14 @@ pub fn is_reserved_on_windows(name: &str) -> bool {
     WINDOWS_RESERVED.iter().any(|r| **r == *lowered)
 }
 
-/// Windows compatibility mapping: forbidden characters, trailing dots, and reserved names.
+/// Windows compatibility mapping for forbidden characters and reserved names.
 ///
 /// # Panics
 /// Should never panic.
 #[cfg(any(target_os = "windows", test, feature = "__test"))]
 pub fn windows_compatible_from_normalized_cs(s: &str) -> Cow<'_, str> {
     // Map forbidden characters.
-    let mut result = cow(s.chars().map(map_windows_forbidden), s);
-
-    // Handle a trailing dot.
-    if result.ends_with('.') {
-        let owned = result.to_mut();
-        owned.pop();
-        owned.push('\u{FF0E}');
-    }
+    let result = cow(s.chars().map(map_windows_forbidden), s);
 
     // Handle reserved names.
     if is_reserved_on_windows(&result) {
@@ -105,7 +98,7 @@ pub fn windows_compatible_from_normalized_cs(s: &str) -> Cow<'_, str> {
             .expect("reserved name starts with non-ASCII-alphabetic byte");
         let mut buf = [0u8; 3];
         owned.replace_range(..1, fullwidth.encode_utf8(&mut buf));
-        result = Cow::Owned(owned);
+        return Cow::Owned(owned);
     }
 
     result
@@ -208,30 +201,6 @@ mod tests {
         assert_eq!(
             windows_compatible_from_normalized_cs("<>:\"\\|?*").as_ref(),
             "\u{FF1C}\u{FF1E}\u{FF1A}\u{FF02}\u{FF3C}\u{FF5C}\u{FF1F}\u{FF0A}"
-        );
-    }
-
-    #[test]
-    fn win_trailing_dot() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("file.").as_ref(),
-            "file\u{FF0E}"
-        );
-    }
-
-    #[test]
-    fn win_trailing_dots() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("file..").as_ref(),
-            "file.\u{FF0E}"
-        );
-    }
-
-    #[test]
-    fn win_trailing_space_dot() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("file .").as_ref(),
-            "file \u{FF0E}"
         );
     }
 
