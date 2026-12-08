@@ -36,6 +36,51 @@ fn unmap_fullwidth(s: &str) -> String {
         .collect()
 }
 
+fn check_icu_casing(input: &str, check: impl Fn(&str, &str)) {
+    let cm = CaseMapper::new();
+    check("case_fold", &case_fold(input));
+    check("fold_turkic", &cm.fold_turkic_string(input));
+
+    let tc = TitlecaseMapper::new();
+    // Include root and every locale specially handled by Unicode or ICU casing.
+    for langid in [
+        langid!("und"),
+        langid!("tr"),
+        langid!("az"),
+        langid!("lt"),
+        langid!("el"),
+        langid!("nl"),
+        langid!("hy"),
+    ] {
+        check(
+            &format!("icu_lowercase_{langid}"),
+            &cm.lowercase_to_string(input, &langid),
+        );
+        check(
+            &format!("icu_uppercase_{langid}"),
+            &cm.uppercase_to_string(input, &langid),
+        );
+        for (trailing, trailing_name) in [
+            (TrailingCase::Lower, "lower"),
+            (TrailingCase::Unchanged, "unchanged"),
+        ] {
+            for (leading, leading_name) in [
+                (LeadingAdjustment::Auto, "auto"),
+                (LeadingAdjustment::None, "none"),
+                (LeadingAdjustment::ToCased, "cased"),
+            ] {
+                let mut opts = TitlecaseOptions::default();
+                opts.trailing_case = Some(trailing);
+                opts.leading_adjustment = Some(leading);
+                check(
+                    &format!("icu_titlecase_{langid}_{trailing_name}_{leading_name}"),
+                    &tc.titlecase_segment_to_string(input, &langid, opts),
+                );
+            }
+        }
+    }
+}
+
 fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     // Construct via from_bytes — rejects invalid UTF-8.
     let pe = match PathElement::from_bytes(data, cs) {
@@ -151,8 +196,9 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     };
 
     let nfd_input = nfd(input);
+    let nfc_input = nfc(input);
     check("nfd", &nfd_input);
-    check("nfc", &nfc(input));
+    check("nfc", &nfc_input);
     check("map_fullwidth", &map_fullwidth(input));
     check("unmap_fullwidth", &unmap_fullwidth(input));
 
@@ -254,59 +300,19 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         check("ascii_lowercase", &input.to_ascii_lowercase());
         check("ascii_uppercase", &input.to_ascii_uppercase());
 
-        // D145 requires NFD before case folding because U+0345 COMBINING GREEK
-        // YPOGEGRAMMENI (CCC 240) case-folds to U+03B9 (a starter), changing
-        // canonical ordering. Check the NFD form for U+0345 since precomposed
-        // characters like U+1FC3 (ᾳ) contain it only after decomposition.
-        let case_input = if nfd_input.contains('\u{0345}') {
-            &*nfd_input
-        } else {
-            input
-        };
-        check("case_fold", &case_fold(case_input));
-        let cm = CaseMapper::new();
-        check("fold_turkic", &cm.fold_turkic_string(case_input));
-
-        let tc = TitlecaseMapper::new();
-        let check_locale = |langid: &icu_locale_core::LanguageIdentifier| {
-            let tag = langid.to_string();
-            check(
-                &format!("icu_lowercase_{tag}"),
-                &cm.lowercase_to_string(case_input, langid),
-            );
-            check(
-                &format!("icu_uppercase_{tag}"),
-                &cm.uppercase_to_string(case_input, langid),
-            );
-            for (trailing, trailing_name) in [
-                (TrailingCase::Lower, "lower"),
-                (TrailingCase::Unchanged, "unchanged"),
-            ] {
-                for (leading, leading_name) in [
-                    (LeadingAdjustment::Auto, "auto"),
-                    (LeadingAdjustment::None, "none"),
-                    (LeadingAdjustment::ToCased, "cased"),
-                ] {
-                    let mut opts = TitlecaseOptions::default();
-                    opts.trailing_case = Some(trailing);
-                    opts.leading_adjustment = Some(leading);
-                    check(
-                        &format!("icu_titlecase_{tag}_{trailing_name}_{leading_name}"),
-                        &tc.titlecase_segment_to_string(case_input, langid, opts),
-                    );
-                }
-            }
-        };
-        check_locale(&langid!("und"));
-        // Languages handled specially by Unicode or ICU case mapping. Each must
-        // be fuzzed, and fixup_case_fold() must account for casing behavior that
-        // is not stable under normalization.
-        check_locale(&langid!("tr"));
-        check_locale(&langid!("az"));
-        check_locale(&langid!("lt"));
-        check_locale(&langid!("el"));
-        check_locale(&langid!("nl"));
-        check_locale(&langid!("hy"));
+        // Casing can move marks across an iota. Apply each operation to the
+        // original, NFC, and NFD spellings, skipping duplicates.
+        check_icu_casing(input, check);
+        if nfd_input != input {
+            check_icu_casing(&nfd_input, |name, transformed| {
+                check(&format!("{name} on NFD"), transformed);
+            });
+        }
+        if nfc_input != input && nfc_input != nfd_input {
+            check_icu_casing(&nfc_input, |name, transformed| {
+                check(&format!("{name} on NFC"), transformed);
+            });
+        }
     }
 
     let os_compatible = pe.os_compatible();
@@ -340,6 +346,28 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     );
 }
 
+fn fuzz_iota_casing(data: &[u8]) {
+    let &[starter, before, iota, after, end] = data else {
+        return;
+    };
+    let starters = ["", "e", "I", "j", "α", "η", "ι", "ᾳ", "ῃ", "ῳ"];
+    let marks = [
+        "", "\u{0301}", "\u{0305}", "\u{0307}", "\u{0308}", "\u{0315}", "\u{0323}", "\u{034F}",
+        "\u{05C7}",
+    ];
+    let iotas = ["", "ι", "Ι", "ιι", "\u{0345}", "\u{0345}\u{0345}"];
+    let ends = ["", "ι", "I", "α", "α\u{0323}"];
+    let input = [
+        starters[usize::from(starter) % starters.len()],
+        marks[usize::from(before) % marks.len()],
+        iotas[usize::from(iota) % iotas.len()],
+        marks[usize::from(after) % marks.len()],
+        ends[usize::from(end) % ends.len()],
+    ]
+    .concat();
+    fuzz_normalize(input.as_bytes(), CaseSensitivity::Insensitive);
+}
+
 fuzz_target!(|data: &[u8]| {
     if data.len() > 255 {
         return;
@@ -369,4 +397,5 @@ fuzz_target!(|data: &[u8]| {
     }
     fuzz_normalize(data, CaseSensitivity::Sensitive);
     fuzz_normalize(data, CaseSensitivity::Insensitive);
+    fuzz_iota_casing(data);
 });

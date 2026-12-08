@@ -117,14 +117,27 @@
 //!    `toCasefold(NFD(X))` is already in NFD, so the implementation skips the
 //!    outer NFD as a no-op.
 //!
-//! 7. **Greek mark removal** -- remove U+0300, U+0301, U+0302, U+0303, U+0304,
-//!    U+0306, U+0308, U+0311, U+0313, U+0314, U+0342, U+0343, and U+0344 when
-//!    the nearest preceding starter is a Greek letter.  Other intervening
-//!    nonstarters are preserved and do not prevent removal.  A Greek letter is
-//!    a character whose Unicode `Script` property is `Greek` and whose
-//!    `General_Category` is a letter category.  This reconciles ICU Greek
-//!    uppercasing, which removes Greek accent, breathing, and length marks and
-//!    conditionally preserves or adds dialytika.
+//! 7. **Greek mark removal and iota reordering** -- remove U+0300, U+0301,
+//!    U+0302, U+0303, U+0304, U+0306, U+0308, U+0311, U+0313, U+0314, U+0342,
+//!    U+0343, and U+0344 when the nearest preceding starter is a Greek letter
+//!    or the mark is in a run containing a spacing iota (U+03B9, ι) and no
+//!    other starters.  In each run of iotas and nonstarters (characters with a
+//!    nonzero canonical combining class), move the remaining nonstarters before
+//!    the iotas.  A Greek letter has the Unicode `Script` property `Greek`
+//!    and a `General_Category` in the letter group.
+//!
+//!    ICU Greek uppercasing removes Greek accent, breathing, and length marks
+//!    and may preserve or add dialytika.  It can remove a mark that ends up
+//!    on a spacing iota, even if the mark originally followed a non-Greek
+//!    letter.  This makes `éι` (`"\u{00E9}\u{03B9}"`) and
+//!    `eι` (`"e\u{03B9}"`) normalize identically.
+//!
+//!    Uppercasing U+0345 COMBINING GREEK YPOGEGRAMMENI produces a spacing
+//!    capital iota that a following mark can attach to.
+//!    For example, Greek alpha with iota subscript and dot below,
+//!    `ᾳ̣` (`"\u{1FB3}\u{0323}"`), and its Greek uppercase spelling
+//!    `ΑΙ̣` (`"\u{0391}\u{0399}\u{0323}"`) both normalize to
+//!    `α̣ι` (`"\u{03B1}\u{0323}\u{03B9}"`).
 //!
 //! 8. **Dotless-i mapping** -- map U+0131 (ı) to ASCII i.  `toCasefold()` treats
 //!    ı as distinct from i (ı folds to itself), yet `toUppercase(ı)` = I even

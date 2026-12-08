@@ -29,9 +29,9 @@ pub fn map_fullwidth(s: &str) -> Cow<'_, str> {
 /// Post-case-fold fixup for casing inconsistencies.
 /// Applied after `toCasefold()` in case-insensitive mode.
 ///
-/// - Removes the Greek combining marks specified under **Greek mark removal**
-///   in the crate-level normalization pipeline from canonical combining sequences
-///   headed by a Greek letter.
+/// - Removes Greek combining marks and reorders spacing iotas as described
+///   under **Greek mark removal and iota reordering** in the crate-level
+///   normalization pipeline.
 /// - Maps dotless ı (U+0131) to ASCII i.
 ///   `toCasefold()` treats ı as distinct from i, yet `toUppercase(ı)` = I
 ///   even without locale tailoring, creating collisions that folding alone misses.
@@ -61,18 +61,7 @@ pub fn map_fullwidth(s: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn fixup_case_fold(s: &str) -> Cow<'_, str> {
     cow(
-        s.chars()
-            .scan(false, |greek_starter, c| {
-                if *greek_starter && is_removed_greek_mark(c) {
-                    return Some(None);
-                }
-
-                if is_starter(c) {
-                    *greek_starter = is_greek_letter(c);
-                }
-                Some(Some(c))
-            })
-            .flatten()
+        fixup_greek_marks(s)
             .scan(false, |strip_dot_above, c| {
                 Some(match c {
                     '\u{0131}' => {
@@ -115,23 +104,59 @@ pub fn fixup_case_fold(s: &str) -> Cow<'_, str> {
     )
 }
 
+fn fixup_greek_marks(s: &str) -> impl Iterator<Item = char> + '_ {
+    const IOTA: char = '\u{03B9}';
+
+    let mut chars = s.char_indices();
+    let mut after_greek_letter = false;
+    core::iter::from_fn(move || {
+        let start = chars.offset();
+        if start == s.len() {
+            return None;
+        }
+
+        // Read a run of nonstarters and iotas through the following starter.
+        let mut iotas = 0;
+        let (end, starter) = loop {
+            match chars.next() {
+                Some((_, IOTA)) => iotas += 1,
+                Some((offset, c)) if is_starter(c) => break (offset, Some(c)),
+                Some(_) => {}
+                None => break (s.len(), None),
+            }
+        };
+
+        let remove_marks = after_greek_letter || iotas != 0;
+        after_greek_letter = starter.is_some_and(is_greek_letter);
+        Some(
+            s[start..end]
+                .chars()
+                .filter(move |&c| c != IOTA && !(remove_marks && is_removed_greek_mark(c)))
+                .chain(core::iter::repeat_n(IOTA, iotas))
+                .chain(starter),
+        )
+    })
+    .flatten()
+}
+
+const REMOVED_GREEK_MARKS: &[char] = &[
+    '\u{0300}', // COMBINING GRAVE ACCENT
+    '\u{0301}', // COMBINING ACUTE ACCENT
+    '\u{0302}', // COMBINING CIRCUMFLEX ACCENT
+    '\u{0303}', // COMBINING TILDE
+    '\u{0304}', // COMBINING MACRON
+    '\u{0306}', // COMBINING BREVE
+    '\u{0308}', // COMBINING DIAERESIS
+    '\u{0311}', // COMBINING INVERTED BREVE
+    '\u{0313}', // COMBINING COMMA ABOVE
+    '\u{0314}', // COMBINING REVERSED COMMA ABOVE
+    '\u{0342}', // COMBINING GREEK PERISPOMENI
+    '\u{0343}', // COMBINING GREEK KORONIS
+    '\u{0344}', // COMBINING GREEK DIALYTIKA TONOS
+];
+
 fn is_removed_greek_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'
-            | '\u{0301}'
-            | '\u{0302}'
-            | '\u{0303}'
-            | '\u{0304}'
-            | '\u{0306}'
-            | '\u{0308}'
-            | '\u{0311}'
-            | '\u{0313}'
-            | '\u{0314}'
-            | '\u{0342}'
-            | '\u{0343}'
-            | '\u{0344}'
-    )
+    REMOVED_GREEK_MARKS.contains(&c)
 }
 
 /// Normalize a plaintext path element name case-sensitively.
@@ -195,7 +220,11 @@ mod tests {
     use alloc::borrow::Cow;
     use alloc::string::String;
 
+    use icu_casemap::CaseMapper;
+
+    use super::REMOVED_GREEK_MARKS;
     use super::fixup_case_fold;
+    use super::fixup_greek_marks;
     use super::is_removed_greek_mark;
     use super::map_fullwidth;
     use super::normalize_ci_from_normalized_cs;
@@ -334,27 +363,10 @@ mod tests {
         }
     }
 
-    // --- fixup_case_fold: Greek uppercasing ---
+    // --- Greek mark removal and iota ordering ---
 
     #[test]
     fn removed_greek_marks_exhaustive() {
-        #[rustfmt::skip]
-        const REMOVED_GREEK_MARKS: &[u32] = &[
-            0x0300, // COMBINING GRAVE ACCENT
-            0x0301, // COMBINING ACUTE ACCENT
-            0x0302, // COMBINING CIRCUMFLEX ACCENT
-            0x0303, // COMBINING TILDE
-            0x0304, // COMBINING MACRON
-            0x0306, // COMBINING BREVE
-            0x0308, // COMBINING DIAERESIS
-            0x0311, // COMBINING INVERTED BREVE
-            0x0313, // COMBINING COMMA ABOVE
-            0x0314, // COMBINING REVERSED COMMA ABOVE
-            0x0342, // COMBINING GREEK PERISPOMENI
-            0x0343, // COMBINING GREEK KORONIS
-            0x0344, // COMBINING GREEK DIALYTIKA TONOS
-        ];
-
         let mut found = alloc::vec::Vec::new();
         for cp in 0..=0x10_FFFFu32 {
             let Some(c) = char::from_u32(cp) else {
@@ -362,18 +374,92 @@ mod tests {
             };
             if is_removed_greek_mark(c) {
                 assert!(!is_starter(c), "removed Greek mark U+{cp:04X} is a starter");
-                found.push(cp);
+                found.push(c);
             }
         }
         assert_eq!(found, REMOVED_GREEK_MARKS);
     }
 
     #[test]
-    fn fixup_case_fold_greek_marks() {
-        for mark in [
-            '\u{0300}', '\u{0301}', '\u{0302}', '\u{0303}', '\u{0304}', '\u{0306}', '\u{0308}',
-            '\u{0311}', '\u{0313}', '\u{0314}', '\u{0342}', '\u{0343}', '\u{0344}',
+    fn fixup_greek_marks_preserves_text_without_applicable_marks() {
+        for input in [
+            "",
+            "report.txt",
+            "αβγ",
+            "ιι",
+            "\u{0301}",
+            "\u{0375}\u{0301}",
         ] {
+            assert_eq!(
+                fixup_greek_marks(input).collect::<String>(),
+                input,
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixup_greek_marks_removes_listed_marks() {
+        use alloc::format;
+
+        for &mark in REMOVED_GREEK_MARKS {
+            let latin = format!("e{mark}");
+            assert_eq!(fixup_greek_marks(&latin).collect::<String>(), latin);
+            for (input, expected) in [
+                (format!("α{mark}"), "α"),
+                (format!("e{mark}ι"), "eι"),
+                (format!("eι{mark}"), "eι"),
+                (format!("eι{mark}ι"), "eιι"),
+                (format!("{mark}ι"), "ι"),
+            ] {
+                assert_eq!(
+                    fixup_greek_marks(&input).collect::<String>(),
+                    expected,
+                    "{input:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixup_greek_marks_moves_iotas_after_retained_marks() {
+        for (input, expected) in [
+            ("α\u{0323}\u{0301}\u{0307}", "α\u{0323}\u{0307}"),
+            ("i\u{0301}ι\u{0307}ι\u{0305}", "i\u{0307}\u{0305}ιι"),
+            ("ι\u{0305}ι\u{0323}", "\u{0305}\u{0323}ιι"),
+            ("\u{05C7}ι\u{0323}x", "\u{05C7}\u{0323}ιx"),
+            ("ι\u{0323}xι\u{0305}", "\u{0323}ιx\u{0305}ι"),
+        ] {
+            assert_eq!(
+                fixup_greek_marks(input).collect::<String>(),
+                expected,
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixup_greek_marks_respects_starter_boundaries() {
+        for (input, expected) in [
+            ("α\u{0301}e\u{0301}", "αe\u{0301}"),
+            ("e\u{0301}α\u{0301}", "e\u{0301}α"),
+            ("e\u{0301}😀ι\u{0323}", "e\u{0301}😀\u{0323}ι"),
+            ("e\u{0301}ιx\u{0301}", "eιx\u{0301}"),
+            // U+034F COMBINING GRAPHEME JOINER is a starter.
+            ("e\u{0301}\u{034F}ι\u{0323}", "e\u{0301}\u{034F}\u{0323}ι"),
+            ("α\u{034F}\u{0301}", "α\u{034F}\u{0301}"),
+        ] {
+            assert_eq!(
+                fixup_greek_marks(input).collect::<String>(),
+                expected,
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixup_case_fold_greek_marks() {
+        for &mark in REMOVED_GREEK_MARKS {
             let mut input = String::from('\u{03B1}');
             input.push(mark);
             assert_eq!(fixup_case_fold(&input), "\u{03B1}");
@@ -394,7 +480,7 @@ mod tests {
     fn fixup_case_fold_greek_diacritics_after_unrelated_nonstarter() {
         assert_eq!(
             fixup_case_fold("\u{03B9}\u{05C7}\u{0308}\u{0301}"),
-            "\u{03B9}\u{05C7}"
+            "\u{05C7}\u{03B9}"
         );
         assert_eq!(
             fixup_case_fold("\u{03B1}\u{05C7}\u{03C5}\u{0308}"),
@@ -554,6 +640,38 @@ mod tests {
         let b = normalize_cs("\u{0305}\u{0345}").unwrap();
         assert_eq!(a, b);
         assert_eq!(a, "\u{0305}\u{0345}");
+    }
+
+    #[test]
+    fn normalize_ypogegrammeni_with_dot_below_insensitive() {
+        let cm = CaseMapper::new();
+        let root = "und".parse().unwrap();
+        let nfc = "\u{1FB3}\u{0323}";
+        assert_eq!(normalize_ci_from_normalized_cs(nfc), "α\u{0323}ι");
+        for (input, uppercase) in [(nfc, "ΑΙ\u{0323}"), ("α\u{0323}\u{0345}", "Α\u{0323}Ι")] {
+            assert_eq!(cm.uppercase_to_string(input, &root), uppercase);
+            assert_eq!(normalize_cs(input).unwrap(), nfc);
+            assert_eq!(normalize_cs(uppercase).unwrap(), uppercase);
+            assert_eq!(normalize_ci_from_normalized_cs(uppercase), "α\u{0323}ι");
+        }
+    }
+
+    #[test]
+    fn normalize_marks_around_iota_insensitive() {
+        for (input, expected) in [
+            ("e\u{0345}\u{0301}", "eι"),
+            ("eι\u{0301}", "eι"),
+            ("éι", "eι"),
+            ("é", "é"),
+            ("éxι\u{0323}", "éx\u{0323}ι"),
+            ("ι\u{0305}ι\u{0323}", "\u{0323}\u{0305}ιι"),
+            ("iι\u{0301}\u{0307}", "iι"),
+            ("iι\u{0305}\u{0307}", "i\u{0305}\u{0307}ι"),
+        ] {
+            let cs = normalize_cs(input).unwrap();
+            assert_eq!(normalize_ci_from_normalized_cs(&cs), expected, "{input:?}");
+            assert_eq!(normalize_ci_from_normalized_cs(expected), expected);
+        }
     }
 
     // --- U+FB04 LATIN SMALL LIGATURE FFL ---
@@ -867,7 +985,7 @@ mod tests {
         assert_eq!(normalize_ci_from_normalized_cs(&cs), "\u{03C5}");
         assert_eq!(
             normalize_ci_from_normalized_cs("\u{0390}\u{05C7}"),
-            "\u{03B9}\u{05C7}"
+            "\u{05C7}\u{03B9}"
         );
 
         for (input, greek_uppercase) in [
