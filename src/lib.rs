@@ -163,8 +163,11 @@
 //!   [naming conventions](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)
 //!   are handled by mapping them to visually similar fullwidth Unicode equivalents:
 //!   forbidden characters (`< > : " \ | ? *`) and the first character of
-//!   reserved device names (CON, PRN, AUX, NUL, COM0--COM9, LPT0--LPT9,
-//!   and their superscript-digit variants).
+//!   reserved device names (`CON`, `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`,
+//!   `COM0`--`COM9`, `LPT0`--`LPT9`, and their superscript-digit variants).
+//!   The device check ignores ASCII spaces at the end of the stem before the
+//!   first period and applies the same case-folding rules as case-insensitive
+//!   normalization.
 //! - **Apple platforms**: converted using [`CFStringGetFileSystemRepresentation`](https://developer.apple.com/documentation/corefoundation/cfstringgetfilesystemrepresentation(_:_:_:))
 //!   as recommended by Apple's documentation (produces a representation similar to NFD).
 //! - **Other platforms**: the OS-compatible form is identical to the case-sensitive
@@ -363,8 +366,10 @@ pub mod test_helpers {
     pub use crate::normalize::validate_path_element;
     pub use crate::os::apple_compatible_from_normalized_cs;
     pub use crate::os::apple_compatible_from_normalized_cs_fallback;
-    pub use crate::os::is_reserved_on_windows;
+    pub use crate::os::is_reserved_windows_stem;
+    pub use crate::os::map_windows_forbidden;
     pub use crate::os::windows_compatible_from_normalized_cs;
+    pub use crate::os::windows_stem;
     pub use crate::unicode::case_fold;
     pub use crate::unicode::is_starter;
     pub use crate::unicode::is_whitespace;

@@ -3,6 +3,8 @@ use alloc::borrow::Cow;
 #[cfg(target_vendor = "apple")]
 use crate::ErrorKind;
 use crate::error::ResultKind;
+#[cfg(any(target_os = "windows", test, feature = "__test"))]
+use crate::normalize::normalize_ci_from_normalized_cs;
 #[cfg(any(test, feature = "__test"))]
 use crate::unicode::nfd;
 #[cfg(any(
@@ -13,44 +15,10 @@ use crate::unicode::nfd;
 ))]
 use crate::utils::cow;
 
-/// Windows reserved device names (case-folded, checked against case-folded stem before first dot).
-#[cfg(any(target_os = "windows", test, feature = "__test"))]
-const WINDOWS_RESERVED: &[&str] = &[
-    "con",
-    "prn",
-    "aux",
-    "nul",
-    "com0",
-    "com1",
-    "com2",
-    "com3",
-    "com4",
-    "com5",
-    "com6",
-    "com7",
-    "com8",
-    "com9",
-    "com\u{00B9}",
-    "com\u{00B2}",
-    "com\u{00B3}",
-    "lpt0",
-    "lpt1",
-    "lpt2",
-    "lpt3",
-    "lpt4",
-    "lpt5",
-    "lpt6",
-    "lpt7",
-    "lpt8",
-    "lpt9",
-    "lpt\u{00B9}",
-    "lpt\u{00B2}",
-    "lpt\u{00B3}",
-];
-
 /// Windows forbidden characters mapped to their Fullwidth equivalents.
 #[cfg(any(target_os = "windows", test, feature = "__test"))]
-fn map_windows_forbidden(c: char) -> char {
+#[must_use]
+pub fn map_windows_forbidden(c: char) -> char {
     match c {
         '<' => '\u{FF1C}',
         '>' => '\u{FF1E}',
@@ -64,29 +32,77 @@ fn map_windows_forbidden(c: char) -> char {
     }
 }
 
-/// Whether the stem of `name` (the part before the first `.`) is a Windows reserved device name.
-///
-/// Comparison uses Unicode `toCasefold()` so that e.g. "CON", "con", and "Ｃon" (after
-/// fullwidth mapping) all match.
+/// Returns the part before the first period with trailing ASCII spaces removed.
 #[cfg(any(target_os = "windows", test, feature = "__test"))]
 #[must_use]
-pub fn is_reserved_on_windows(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
-    let lowered = stem.to_ascii_lowercase();
-    WINDOWS_RESERVED.iter().any(|r| **r == *lowered)
+pub fn windows_stem(name: &str) -> &str {
+    name.split('.').next().unwrap_or(name).trim_end_matches(' ')
+}
+
+/// Whether an already-folded, space-trimmed stem exactly matches a Windows device name.
+#[cfg(any(target_os = "windows", test, feature = "__test"))]
+#[must_use]
+pub fn is_reserved_windows_stem(folded_stem: &str) -> bool {
+    const WINDOWS_RESERVED: &[&str] = &[
+        "con",
+        "conin$",
+        "conout$",
+        "prn",
+        "aux",
+        "nul",
+        "com0",
+        "com1",
+        "com2",
+        "com3",
+        "com4",
+        "com5",
+        "com6",
+        "com7",
+        "com8",
+        "com9",
+        "com\u{00B9}",
+        "com\u{00B2}",
+        "com\u{00B3}",
+        "lpt0",
+        "lpt1",
+        "lpt2",
+        "lpt3",
+        "lpt4",
+        "lpt5",
+        "lpt6",
+        "lpt7",
+        "lpt8",
+        "lpt9",
+        "lpt\u{00B9}",
+        "lpt\u{00B2}",
+        "lpt\u{00B3}",
+    ];
+
+    WINDOWS_RESERVED.contains(&folded_stem)
 }
 
 /// Windows compatibility mapping for forbidden characters and reserved names.
 ///
+/// The optional `ci_normalized` argument is the case-insensitive normalized form
+/// of the whole name `s`. The device check extracts the stem from that form
+/// when provided. Otherwise it folds the stem of the Windows spelling.
+///
 /// # Panics
 /// Should never panic.
 #[cfg(any(target_os = "windows", test, feature = "__test"))]
-pub fn windows_compatible_from_normalized_cs(s: &str) -> Cow<'_, str> {
+pub fn windows_compatible_from_normalized_cs<'a>(
+    s: &'a str,
+    ci_normalized: Option<&str>,
+) -> Cow<'a, str> {
     // Map forbidden characters.
     let result = cow(s.chars().map(map_windows_forbidden), s);
 
-    // Handle reserved names.
-    if is_reserved_on_windows(&result) {
+    // Forbidden-character mapping preserves stem boundaries and cannot introduce a device match.
+    let stem = match ci_normalized {
+        Some(ci) => Cow::Borrowed(windows_stem(ci)),
+        None => normalize_ci_from_normalized_cs(windows_stem(&result)),
+    };
+    if is_reserved_windows_stem(&stem) {
         let mut owned = result.into_owned();
         let first = owned.as_bytes()[0];
         debug_assert!(
@@ -157,20 +173,29 @@ pub fn apple_compatible_from_normalized_cs(s: &str) -> ResultKind<Cow<'_, str>> 
 /// Apply the current OS's compatibility mapping.
 #[cfg(target_os = "windows")]
 #[allow(clippy::unnecessary_wraps)]
-pub fn os_compatible_from_normalized_cs(s: &str) -> ResultKind<Cow<'_, str>> {
-    Ok(windows_compatible_from_normalized_cs(s))
+pub fn os_compatible_from_normalized_cs<'a>(
+    s: &'a str,
+    ci_normalized: Option<&str>,
+) -> ResultKind<Cow<'a, str>> {
+    Ok(windows_compatible_from_normalized_cs(s, ci_normalized))
 }
 
 /// Apply the current OS's compatibility mapping.
 #[cfg(target_vendor = "apple")]
-pub fn os_compatible_from_normalized_cs(s: &str) -> ResultKind<Cow<'_, str>> {
+pub fn os_compatible_from_normalized_cs<'a>(
+    s: &'a str,
+    _: Option<&str>,
+) -> ResultKind<Cow<'a, str>> {
     apple_compatible_from_normalized_cs(s)
 }
 
 /// Apply the current OS's compatibility mapping.
 #[cfg(not(any(target_os = "windows", target_vendor = "apple")))]
 #[allow(clippy::unnecessary_wraps)]
-pub fn os_compatible_from_normalized_cs(s: &str) -> ResultKind<Cow<'_, str>> {
+pub fn os_compatible_from_normalized_cs<'a>(
+    s: &'a str,
+    _: Option<&str>,
+) -> ResultKind<Cow<'a, str>> {
     Ok(Cow::Borrowed(s))
 }
 
@@ -180,7 +205,6 @@ mod tests {
     use alloc::format;
 
     use super::apple_compatible_from_normalized_cs;
-    use super::is_reserved_on_windows;
     use super::os_compatible_from_normalized_cs;
     use super::windows_compatible_from_normalized_cs;
     use crate::unicode::case_fold;
@@ -188,142 +212,121 @@ mod tests {
 
     // --- windows_compatible_from_normalized_cs ---
 
+    fn assert_windows_spelling(name: &str, ci_normalized: &str, expected: &str) {
+        for ci in [None, Some(ci_normalized)] {
+            assert_eq!(
+                windows_compatible_from_normalized_cs(name, ci),
+                expected,
+                "{name:?} with CI form {ci:?}"
+            );
+        }
+    }
+
     #[test]
     fn win_forbidden_chars() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("a<b>c").as_ref(),
-            "a\u{FF1C}b\u{FF1E}c"
-        );
+        assert_windows_spelling("A<B>C", "a<b>c", "A＜B＞C");
     }
 
     #[test]
     fn win_all_forbidden() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("<>:\"\\|?*").as_ref(),
-            "\u{FF1C}\u{FF1E}\u{FF1A}\u{FF02}\u{FF3C}\u{FF5C}\u{FF1F}\u{FF0A}"
+        assert_windows_spelling(
+            "<>:\"\\|?*",
+            "<>:\"\\|?*",
+            "\u{FF1C}\u{FF1E}\u{FF1A}\u{FF02}\u{FF3C}\u{FF5C}\u{FF1F}\u{FF0A}",
         );
     }
 
     #[test]
-    fn win_reserved_presentation_nul() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("nul").as_ref(),
-            "\u{FF4E}ul"
-        );
+    fn win_escapes_reserved_names() {
+        for (name, ci_normalized, expected) in [
+            ("con", "con", "ｃon"),
+            ("prn", "prn", "ｐrn"),
+            ("aux", "aux", "ａux"),
+            ("nul", "nul", "ｎul"),
+            ("CON", "con", "ＣON"),
+            ("Con", "con", "Ｃon"),
+            ("NUL", "nul", "ＮUL"),
+            ("Nul", "nul", "Ｎul"),
+            ("Aux", "aux", "Ａux"),
+            ("nul.txt", "nul.txt", "ｎul.txt"),
+            ("CON.log", "con.log", "ＣON.log"),
+            ("COM1.dat", "com1.dat", "ＣOM1.dat"),
+            ("COM³.txt", "com³.txt", "ＣOM³.txt"),
+        ] {
+            assert_windows_spelling(name, ci_normalized, expected);
+        }
     }
 
     #[test]
-    fn win_reserved_presentation_with_ext() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("nul.txt").as_ref(),
-            "\u{FF4E}ul.txt"
-        );
+    fn win_escapes_port_device_names() {
+        for digit in "0123456789¹²³".chars() {
+            let com = format!("com{digit}");
+            let lpt = format!("lpt{digit}");
+            assert_windows_spelling(&com, &com, &format!("ｃom{digit}"));
+            assert_windows_spelling(&format!("COM{digit}"), &com, &format!("ＣOM{digit}"));
+            assert_windows_spelling(&lpt, &lpt, &format!("ｌpt{digit}"));
+            assert_windows_spelling(&format!("LPT{digit}"), &lpt, &format!("ＬPT{digit}"));
+        }
     }
 
     #[test]
-    fn win_reserved_presentation_com1() {
-        assert_eq!(
-            windows_compatible_from_normalized_cs("COM1").as_ref(),
-            "\u{FF23}OM1"
-        );
+    fn win_escapes_console_devices_and_padded_stems() {
+        for (name, ci_normalized, expected) in [
+            ("CONIN$", "conin$", "ＣONIN$"),
+            ("conout$", "conout$", "ｃonout$"),
+            ("ConIn$.txt", "conin$.txt", "ＣonIn$.txt"),
+            ("cOnOuT$ .txt", "conout$ .txt", "ｃOnOuT$ .txt"),
+            ("conın$", "conin$", "ｃonın$"),
+            ("CONİN$ .txt", "conin$ .txt", "ＣONİN$ .txt"),
+            ("ConI\u{0307}n$.txt", "conin$.txt", "ＣonI\u{0307}n$.txt"),
+            ("NUL .txt", "nul .txt", "ＮUL .txt"),
+            ("COM²  .log", "com²  .log", "ＣOM²  .log"),
+            (
+                "LPT9 .archive.log",
+                "lpt9 .archive.log",
+                "ＬPT9 .archive.log",
+            ),
+            ("CONIN$ .a<b", "conin$ .a<b", "ＣONIN$ .a＜b"),
+        ] {
+            assert_windows_spelling(name, ci_normalized, expected);
+        }
+    }
+
+    #[test]
+    fn win_escapes_reserved_names_after_nfd_and_case_fold() {
+        let name = "CONİN$ .txt";
+        let ci_normalized = "conin$ .txt";
+        assert_windows_spelling(&nfd(name), ci_normalized, "ＣONI\u{0307}N$ .txt");
+        assert_windows_spelling(&case_fold(name), ci_normalized, "ｃoni\u{0307}n$ .txt");
+    }
+
+    #[test]
+    fn win_preserves_names_similar_to_devices() {
+        for (name, ci_normalized) in [
+            ("CONIN.txt", "conin.txt"),
+            ("CONOUT$x.txt", "conout$x.txt"),
+            ("NULx.txt", "nulx.txt"),
+            ("NUL\u{00A0}.txt", "nul\u{00A0}.txt"),
+            ("COM10 .txt", "com10 .txt"),
+            ("CONX", "conx"),
+            ("nully", "nully"),
+            ("com10", "com10"),
+            ("lpt10", "lpt10"),
+            ("auxiliary", "auxiliary"),
+            ("nu.l", "nu.l"),
+            ("readme", "readme"),
+            (".gitignore", ".gitignore"),
+        ] {
+            assert_windows_spelling(name, ci_normalized, name);
+        }
     }
 
     #[test]
     fn win_normal_unchanged() {
-        let result = windows_compatible_from_normalized_cs("hello.txt");
-        assert!(matches!(result, Cow::Borrowed(_)));
-        assert_eq!(result.as_ref(), "hello.txt");
-    }
-
-    // --- is_reserved_on_windows ---
-
-    #[test]
-    fn reserved_basic_names() {
-        assert!(is_reserved_on_windows("con"));
-        assert!(is_reserved_on_windows("prn"));
-        assert!(is_reserved_on_windows("aux"));
-        assert!(is_reserved_on_windows("nul"));
-    }
-
-    #[test]
-    fn reserved_case_folded() {
-        assert!(is_reserved_on_windows("CON"));
-        assert!(is_reserved_on_windows("Con"));
-        assert!(is_reserved_on_windows("NUL"));
-        assert!(is_reserved_on_windows("Aux"));
-    }
-
-    #[test]
-    fn reserved_com_digits() {
-        for i in 0..=9 {
-            assert!(is_reserved_on_windows(&format!("com{i}")));
-            assert!(is_reserved_on_windows(&format!("COM{i}")));
-            assert!(is_reserved_on_windows(&format!("lpt{i}")));
-            assert!(is_reserved_on_windows(&format!("LPT{i}")));
-        }
-    }
-
-    #[test]
-    fn reserved_com_superscript() {
-        // U+00B9 SUPERSCRIPT ONE, U+00B2 SUPERSCRIPT TWO, U+00B3 SUPERSCRIPT THREE
-        assert!(is_reserved_on_windows("COM\u{00B9}"));
-        assert!(is_reserved_on_windows("COM\u{00B2}"));
-        assert!(is_reserved_on_windows("COM\u{00B3}"));
-        assert!(is_reserved_on_windows("LPT\u{00B9}"));
-        assert!(is_reserved_on_windows("LPT\u{00B2}"));
-        assert!(is_reserved_on_windows("LPT\u{00B3}"));
-    }
-
-    #[test]
-    fn reserved_with_extension() {
-        assert!(is_reserved_on_windows("nul.txt"));
-        assert!(is_reserved_on_windows("CON.log"));
-        assert!(is_reserved_on_windows("COM1.dat"));
-        assert!(is_reserved_on_windows("COM\u{00B3}.txt"));
-    }
-
-    #[test]
-    fn not_reserved_longer_stem() {
-        assert!(!is_reserved_on_windows("CONX"));
-        assert!(!is_reserved_on_windows("nully"));
-        assert!(!is_reserved_on_windows("com10"));
-        assert!(!is_reserved_on_windows("lpt10"));
-        assert!(!is_reserved_on_windows("auxiliary"));
-    }
-
-    #[test]
-    fn not_reserved_stem_split_by_dot() {
-        // "nu.l" → stem is "nu", not reserved
-        assert!(!is_reserved_on_windows("nu.l"));
-    }
-
-    #[test]
-    fn not_reserved_normal_files() {
-        assert!(!is_reserved_on_windows("hello.txt"));
-        assert!(!is_reserved_on_windows("readme"));
-        assert!(!is_reserved_on_windows(".gitignore"));
-    }
-
-    #[test]
-    fn reserved_stable_under_nfd() {
-        // Reserved status should not change under NFD decomposition.
-        for name in ["con", "nul", "COM1", "COM\u{00B9}", "LPT\u{00B3}"] {
-            assert_eq!(
-                is_reserved_on_windows(name),
-                is_reserved_on_windows(&nfd(name)),
-                "NFD changed reserved status for {name:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn reserved_stable_under_case_fold() {
-        for name in ["CON", "Nul", "COM1", "LPT\u{00B2}"] {
-            assert_eq!(
-                is_reserved_on_windows(name),
-                is_reserved_on_windows(&case_fold(name)),
-                "case_fold changed reserved status for {name:?}"
-            );
+        for ci in [None, Some("hello.txt")] {
+            let result = windows_compatible_from_normalized_cs("Hello.txt", ci);
+            assert!(matches!(result, Cow::Borrowed(_)));
+            assert_eq!(result.as_ref(), "Hello.txt");
         }
     }
 
@@ -362,47 +365,55 @@ mod tests {
 
     #[test]
     fn os_compatible_from_normalized_cs_ascii_unchanged() {
-        assert_eq!(
-            os_compatible_from_normalized_cs("hello.txt")
-                .unwrap()
-                .as_ref(),
-            "hello.txt"
-        );
+        for ci in [None, Some("hello.txt")] {
+            assert_eq!(
+                os_compatible_from_normalized_cs("Hello.txt", ci).unwrap(),
+                "Hello.txt"
+            );
+        }
     }
 
     #[test]
     fn os_compatible_from_normalized_cs_forbidden_chars() {
-        let result = os_compatible_from_normalized_cs("a<b").unwrap();
-        #[cfg(target_os = "windows")]
-        assert_eq!(result.as_ref(), "a\u{FF1C}b");
-        #[cfg(not(target_os = "windows"))]
-        assert_eq!(result.as_ref(), "a<b");
+        for ci in [None, Some("a<b")] {
+            let result = os_compatible_from_normalized_cs("a<b", ci).unwrap();
+            #[cfg(target_os = "windows")]
+            assert_eq!(result.as_ref(), "a\u{FF1C}b");
+            #[cfg(not(target_os = "windows"))]
+            assert_eq!(result.as_ref(), "a<b");
+        }
     }
 
     #[test]
     fn os_compatible_from_normalized_cs_reserved_name() {
-        let result = os_compatible_from_normalized_cs("nul").unwrap();
-        #[cfg(target_os = "windows")]
-        assert_eq!(result.as_ref(), "\u{FF4E}ul");
-        #[cfg(not(target_os = "windows"))]
-        assert_eq!(result.as_ref(), "nul");
+        for ci in [None, Some("nul")] {
+            let result = os_compatible_from_normalized_cs("NUL", ci).unwrap();
+            #[cfg(target_os = "windows")]
+            assert_eq!(result.as_ref(), "ＮUL");
+            #[cfg(not(target_os = "windows"))]
+            assert_eq!(result.as_ref(), "NUL");
+        }
     }
 
     #[test]
     fn os_compatible_from_normalized_cs_nfc_input() {
-        let result = os_compatible_from_normalized_cs("\u{00E9}").unwrap();
-        #[cfg(target_vendor = "apple")]
-        assert_eq!(result.as_ref(), "e\u{0301}");
-        #[cfg(not(target_vendor = "apple"))]
-        assert_eq!(result.as_ref(), "\u{00E9}");
+        for ci in [None, Some("\u{00E9}")] {
+            let result = os_compatible_from_normalized_cs("\u{00E9}", ci).unwrap();
+            #[cfg(target_vendor = "apple")]
+            assert_eq!(result.as_ref(), "e\u{0301}");
+            #[cfg(not(target_vendor = "apple"))]
+            assert_eq!(result.as_ref(), "\u{00E9}");
+        }
     }
 
     #[test]
     fn os_compatible_from_normalized_cs_bom() {
-        let result = os_compatible_from_normalized_cs("\u{FEFF}hello").unwrap();
-        #[cfg(target_vendor = "apple")]
-        assert_eq!(result.as_ref(), "hello");
-        #[cfg(not(target_vendor = "apple"))]
-        assert_eq!(result.as_ref(), "\u{FEFF}hello");
+        for ci in [None, Some("\u{FEFF}hello")] {
+            let result = os_compatible_from_normalized_cs("\u{FEFF}hello", ci).unwrap();
+            #[cfg(target_vendor = "apple")]
+            assert_eq!(result.as_ref(), "hello");
+            #[cfg(not(target_vendor = "apple"))]
+            assert_eq!(result.as_ref(), "\u{FEFF}hello");
+        }
     }
 }

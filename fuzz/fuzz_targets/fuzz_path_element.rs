@@ -14,15 +14,17 @@ use normalized_path::test_helpers::apple_compatible_from_normalized_cs;
 use normalized_path::test_helpers::apple_compatible_from_normalized_cs_fallback;
 use normalized_path::test_helpers::case_fold;
 use normalized_path::test_helpers::fixup_case_fold;
-use normalized_path::test_helpers::is_reserved_on_windows;
+use normalized_path::test_helpers::is_reserved_windows_stem;
 use normalized_path::test_helpers::is_whitespace;
 use normalized_path::test_helpers::map_fullwidth;
+use normalized_path::test_helpers::map_windows_forbidden;
 use normalized_path::test_helpers::nfc;
 use normalized_path::test_helpers::nfd;
 use normalized_path::test_helpers::normalize_ci_from_normalized_cs;
 use normalized_path::test_helpers::normalize_cs;
 use normalized_path::test_helpers::validate_path_element;
 use normalized_path::test_helpers::windows_compatible_from_normalized_cs;
+use normalized_path::test_helpers::windows_stem;
 
 /// Reverse of `map_fullwidth`: map ASCII printable characters to their fullwidth equivalents.
 fn unmap_fullwidth(s: &str) -> String {
@@ -95,26 +97,37 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         pe.os_compatible()
     );
 
-    // is_reserved_on_windows must be stable under NFD and NFD→casefold→fixup_case_fold→NFD.
-    assert_eq!(
-        is_reserved_on_windows(normalized),
-        is_reserved_on_windows(&nfd(normalized)),
-        "is_reserved_on_windows mismatch after nfd\n\
-         normalized: {normalized:?}"
-    );
-    assert_eq!(
-        is_reserved_on_windows(normalized),
-        is_reserved_on_windows(&nfd(&fixup_case_fold(&case_fold(&nfd(normalized))))),
-        "is_reserved_on_windows mismatch after nfd(fixup_case_fold(case_fold(nfd(...))))\n\
-         normalized: {normalized:?}"
-    );
-    if is_reserved_on_windows(normalized) {
-        assert!(
-            normalized.chars().next().unwrap().is_ascii_alphabetic(),
-            "reserved name starts with non-ASCII-letter\n\
-             normalized: {normalized:?}"
+    // Canonical decomposition and CI folding must preserve whether a name matches a reserved device.
+    let folded_stem = normalize_ci_from_normalized_cs(windows_stem(normalized));
+    let reserved = is_reserved_windows_stem(&folded_stem);
+    let check_reserved_name_mapping = |transformation: &str, name: &str| {
+        if reserved {
+            assert!(
+                name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()),
+                "reserved name starts with non-ASCII-letter after {transformation}\n\
+                 normalized: {normalized:?}\n\
+                 transformed: {name:?}"
+            );
+        }
+
+        let windows_spelling = windows_compatible_from_normalized_cs(name, None);
+        // Use the first character after forbidden-character mapping as the baseline.
+        let first_letter_changed =
+            name.chars().next().map(map_windows_forbidden) != windows_spelling.chars().next();
+        assert_eq!(
+            first_letter_changed, reserved,
+            "Windows mapping of the first character differs after {transformation}\n\
+             normalized: {normalized:?}\n\
+             transformed: {name:?}\n\
+             Windows spelling: {windows_spelling:?}"
         );
-    }
+    };
+    check_reserved_name_mapping("normalization", normalized);
+    check_reserved_name_mapping("nfd", &nfd(normalized));
+    check_reserved_name_mapping(
+        "nfd(fixup_case_fold(case_fold(nfd(...))))",
+        &nfd(&fixup_case_fold(&case_fold(&nfd(normalized)))),
+    );
 
     let check = |name: &str, transformed: &str| {
         let Ok(pe) = PathElement::new(transformed, cs) else {
@@ -144,10 +157,15 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     check("unmap_fullwidth", &unmap_fullwidth(input));
 
     // Applying an OS mapping to the original spelling must preserve its normalized form.
-    check(
-        "windows_compatible_from_normalized_cs",
-        &windows_compatible_from_normalized_cs(input),
+    let windows_compatible = windows_compatible_from_normalized_cs(input, None);
+    let folded_windows_stem = normalize_ci_from_normalized_cs(windows_stem(&windows_compatible));
+    assert!(
+        !is_reserved_windows_stem(&folded_windows_stem),
+        "Windows spelling matches a DOS device\n\
+         original input: {input:?}\n\
+         Windows spelling: {windows_compatible:?}"
     );
+    check("windows_compatible_from_normalized_cs", &windows_compatible);
     check(
         "apple_compatible_from_normalized_cs",
         &apple_compatible_from_normalized_cs(input).unwrap(),
@@ -213,6 +231,15 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
              cs_normalized:  {cs_normalized:?}\n\
              ci_from_cs:     {ci_from_cs:?}\n\
              normalized:       {normalized:?}"
+        );
+
+        assert_eq!(
+            windows_compatible_from_normalized_cs(&cs_normalized, Some(normalized)),
+            windows_compatible_from_normalized_cs(&cs_normalized, None),
+            "Windows spelling differs when reusing the CI form\n\
+             original input: {input:?}\n\
+             cs_normalized:  {cs_normalized:?}\n\
+             normalized:     {normalized:?}"
         );
 
         // CI-normalized output must already be CS-stable.
@@ -282,18 +309,33 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         check_locale(&langid!("hy"));
     }
 
+    let os_compatible = pe.os_compatible();
+    #[cfg(target_os = "windows")]
+    {
+        let absolute = std::path::absolute(os_compatible).unwrap_or_else(|err| {
+            panic!("Win32 failed to resolve {os_compatible:?} for input {input:?} ({err})")
+        });
+        assert_eq!(
+            absolute.file_name(),
+            Some(std::ffi::OsStr::new(os_compatible)),
+            "Win32 changed the OS-compatible filename\n\
+             input: {input:?}\n\
+             OS-compatible: {os_compatible:?}\n\
+             absolute path: {absolute:?}"
+        );
+    }
+
     // os_compatible round-trip: new(os_compatible) must produce the same normalized form.
-    let pe_rt = PathElement::new(pe.os_compatible(), cs)
+    let pe_rt = PathElement::new(os_compatible, cs)
         .expect("assertion error: new failed on os_compatible output");
     assert_eq!(
         normalized,
         pe_rt.normalized(),
         "os_compatible round-trip mismatch\n\
          input:         {input:?}\n\
-         os_compatible: {:?}\n\
+         os_compatible: {os_compatible:?}\n\
          normalized:    {normalized:?}\n\
          got:           {:?}",
-        pe.os_compatible(),
         pe_rt.normalized()
     );
 }

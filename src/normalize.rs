@@ -163,7 +163,6 @@ pub fn normalize_ci_from_normalized_cs(cs_normalized: &str) -> Cow<'_, str> {
     let s = case_fold(&s);
     let s = fixup_case_fold(&s);
     let s = nfc(&s);
-    debug_assert!(validate_path_element(&s).is_ok());
     cow(s.chars(), cs_normalized)
 }
 

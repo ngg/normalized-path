@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::normalize::normalize_ci_from_normalized_cs;
 use crate::normalize::normalize_cs;
+use crate::normalize::validate_path_element;
 use crate::os::os_compatible_from_normalized_cs;
 use crate::utils::SubstringOrOwned;
 
@@ -419,6 +420,10 @@ where
     /// # Errors
     /// Returns [`Error`](crate::Error) if the name is invalid (empty, `.`, `..`,
     /// contains `/`, `\0`, or unassigned Unicode characters).
+    #[allow(
+        clippy::similar_names,
+        reason = "Use matching names for the CS and CI forms"
+    )]
     pub fn with_case_sensitivity(
         original: impl Into<Cow<'a, str>>,
         case_sensitivity: impl Into<S>,
@@ -431,16 +436,20 @@ where
             Ok(v) => v,
             Err(kind) => return Err(Error::new(kind, original)),
         };
-        let normalized = match cs {
-            CaseSensitivity::Sensitive => SubstringOrOwned::new(&cs_normalized, &original),
+        let (ci_normalized, normalized) = match cs {
+            CaseSensitivity::Sensitive => (None, SubstringOrOwned::new(&cs_normalized, &original)),
             CaseSensitivity::Insensitive => {
-                SubstringOrOwned::new(&normalize_ci_from_normalized_cs(&cs_normalized), &original)
+                let ci_normalized = normalize_ci_from_normalized_cs(&cs_normalized);
+                debug_assert!(validate_path_element(&ci_normalized).is_ok());
+                let normalized = SubstringOrOwned::new(&ci_normalized, &original);
+                (Some(ci_normalized), normalized)
             }
         };
-        let os_str = match os_compatible_from_normalized_cs(&cs_normalized) {
-            Ok(v) => v,
-            Err(kind) => return Err(Error::new(kind, original)),
-        };
+        let os_str =
+            match os_compatible_from_normalized_cs(&cs_normalized, ci_normalized.as_deref()) {
+                Ok(v) => v,
+                Err(kind) => return Err(Error::new(kind, original)),
+            };
         let os_compatible = SubstringOrOwned::new(&os_str, &original);
         Ok(Self {
             original,
@@ -783,7 +792,7 @@ mod tests {
         assert_eq!(pe.normalized(), normalize_cs(input).unwrap().as_ref());
         assert_eq!(
             pe.os_compatible(),
-            os_compatible_from_normalized_cs(&normalize_cs(input).unwrap())
+            os_compatible_from_normalized_cs(&normalize_cs(input).unwrap(), None)
                 .unwrap()
                 .as_ref()
         );
@@ -812,6 +821,24 @@ mod tests {
         assert_eq!(from_normalized.os_compatible(), cs.os_compatible());
         let from_os_compatible = PathElementCS::new(cs.os_compatible()).unwrap();
         assert_eq!(from_os_compatible.normalized(), cs.normalized());
+    }
+
+    #[test]
+    fn windows_device_spellings_round_trip_after_suffix_trimming() {
+        for (input, windows_spelling) in [
+            ("CONIN$ ． .", "ＣONIN$"),
+            ("conın$ .txt．", "ｃonın$ .txt"),
+            ("CoNoUt$ .log．", "ＣoNoUt$ .log"),
+            ("NUL  .txt. ", "ＮUL  .txt"),
+        ] {
+            for sensitivity in [CaseSensitivity::Sensitive, CaseSensitivity::Insensitive] {
+                let original = PathElement::new(input, sensitivity).unwrap();
+                let reopened = PathElement::new(windows_spelling, sensitivity).unwrap();
+                assert_eq!(original.normalized(), reopened.normalized(), "{input:?}");
+                #[cfg(target_os = "windows")]
+                assert_eq!(original.os_compatible(), windows_spelling, "{input:?}");
+            }
+        }
     }
 
     // CS "nul.e\u{0301}": normalized="nul.é" (NFC), os_compatible is platform-dependent.
