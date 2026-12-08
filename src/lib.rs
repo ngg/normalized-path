@@ -163,7 +163,16 @@
 //!     to U+0565 (ե) followed by U+057E (վ).  The contextual replacement makes
 //!     all of these forms normalize identically.
 //!
-//! 11. **NFC composition** -- canonical composition to produce the compact, standard form.
+//! 11. **HFS Plus Georgian mapping** -- map Nuskhuri U+2D00--U+2D25 to
+//!     Mkhedruli U+10D0--U+10F5.  [HFS Plus case-insensitive comparison]
+//!     pairs Asomtavruli U+10A0--U+10C5 with that Mkhedruli range.  Unicode
+//!     case folding maps those Asomtavruli letters to Nuskhuri.  For example,
+//!     `Ⴀ` (`"\u{10A0}"`) and `ⴀ` (`"\u{2D00}"`) both normalize to
+//!     `ა` (`"\u{10D0}"`).
+//!
+//!     [HFS Plus case-insensitive comparison]: https://github.com/apple-oss-distributions/hfs/blob/main/core/UCStringCompareData.h#L200-L237
+//!
+//! 12. **NFC composition** -- canonical composition to produce the compact, standard form.
 //!
 //! # OS compatibility mapping
 //!

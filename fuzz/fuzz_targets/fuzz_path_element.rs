@@ -300,6 +300,22 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         check("ascii_lowercase", &input.to_ascii_lowercase());
         check("ascii_uppercase", &input.to_ascii_uppercase());
 
+        // HFS Plus compares these Asomtavruli letters as Mkhedruli.
+        let asomtavruli = '\u{10A0}'..='\u{10C5}';
+        if input.contains(|c| asomtavruli.contains(&c)) {
+            let mapped: String = input
+                .chars()
+                .map(|c| {
+                    if asomtavruli.contains(&c) {
+                        char::from_u32(c as u32 - 0x10A0 + 0x10D0).unwrap()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            check("hfs_plus_georgian", &mapped);
+        }
+
         // Casing can move marks across an iota. Apply each operation to the
         // original, NFC, and NFD spellings, skipping duplicates.
         check_icu_casing(input, check);

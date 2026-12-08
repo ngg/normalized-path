@@ -16,6 +16,7 @@ See the [API documentation](https://docs.rs/normalized-path) for details and exa
 * **Breaking fix.** Normalization strips mixed runs of trailing periods and whitespace after fullwidth-to-ASCII mapping. `ErrorKind::Empty` now also covers `.` and `..`, replacing `CurrentDirectoryMarker` and `ParentDirectoryMarker`.
 * Fixed Windows presentation of DOS device names, including `CONIN$`, `CONOUT$`, and names with spaces before the extension.
 * **Breaking fix.** Case-insensitive normalization now equates spellings where casing a Greek iota subscript moves or drops combining marks.
+* **Breaking fix.** Case-insensitive normalization now honors the 38 historical Georgian letter pairs in the HFS Plus case comparison table.
 
 ### 0.2.1 (2026-10-22; MSRV 1.88; Unicode 18.0.0)
 

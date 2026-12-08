@@ -49,6 +49,8 @@ pub fn map_fullwidth(s: &str) -> Cow<'_, str> {
 ///   U+0565 (ե).  ICU Armenian upper/title casing maps Armenian U+0587 (և),
 ///   the letter Yew, to ԵՎ/Եվ, while Unicode case folding and root casing use
 ///   the ECH + YIWN sequence.
+/// - Maps Nuskhuri U+2D00--U+2D25 to Mkhedruli U+10D0--U+10F5 to match
+///   the Georgian equivalences in the HFS Plus case-insensitive comparison.
 ///
 /// Note: this function relies on the invariant that `toCasefold()` preserves
 /// the `Soft_Dotted` property — every `Soft_Dotted` character either folds to
@@ -99,6 +101,10 @@ pub fn fixup_case_fold(s: &str) -> Cow<'_, str> {
                 };
                 *after_armenian_ech = mapped == '\u{0565}';
                 Some(mapped)
+            })
+            .map(|c| match c {
+                '\u{2D00}'..='\u{2D25}' => char::from_u32(c as u32 - 0x2D00 + 0x10D0).unwrap_or(c),
+                _ => c,
             }),
         s,
     )
@@ -973,6 +979,42 @@ mod tests {
                 normalize_ci_from_normalized_cs(input),
                 expected,
                 "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ci_from_cs_hfs_plus_georgian_pairs() {
+        // The 38 Asomtavruli letters in Apple's table and their modern case partners.
+        for offset in 0..38 {
+            let expected = String::from(char::from_u32(0x10D0 + offset).unwrap());
+            for start in [0x10A0, 0x2D00, 0x1C90, 0x10D0] {
+                let cp = start + offset;
+                let input = String::from(char::from_u32(cp).unwrap());
+                let cs = normalize_cs(&input).unwrap();
+                assert_eq!(cs, input, "case-sensitive normalization of U+{cp:04X}");
+                assert_eq!(
+                    normalize_ci_from_normalized_cs(&cs),
+                    expected,
+                    "case-insensitive normalization of U+{cp:04X}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ci_from_cs_georgian_outside_hfs_plus_range() {
+        for (input, expected) in [
+            ("\u{2CFF}", "\u{2CFF}"),
+            ("\u{10C7}", "\u{2D27}"),
+            ("\u{2D27}", "\u{2D27}"),
+            ("\u{10CD}", "\u{2D2D}"),
+            ("\u{2D2D}", "\u{2D2D}"),
+        ] {
+            assert_eq!(
+                normalize_ci_from_normalized_cs(input),
+                expected,
+                "{input:?}"
             );
         }
     }
