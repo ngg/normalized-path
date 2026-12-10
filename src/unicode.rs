@@ -6,6 +6,7 @@ use icu_normalizer::DecomposingNormalizer;
 use icu_properties::CodePointMapData;
 use icu_properties::CodePointSetData;
 use icu_properties::props::CanonicalCombiningClass;
+use icu_properties::props::DefaultIgnorableCodePoint;
 use icu_properties::props::GeneralCategory;
 use icu_properties::props::GeneralCategoryGroup;
 use icu_properties::props::Script;
@@ -36,7 +37,17 @@ pub fn is_whitespace(c: char) -> bool {
     CodePointSetData::new::<WhiteSpace>().contains(c)
 }
 
-/// Whether `c` has Canonical Combining Class 0 (a "starter" — not a combining mark).
+/// Whether `c` has the Unicode `Default_Ignorable_Code_Point` property.
+///
+/// This returns `true` for some unassigned code points, such as U+2065.
+#[must_use]
+pub fn is_default_ignorable(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+/// Whether `c` has Canonical Combining Class 0 (a starter).
+///
+/// Unassigned code points default to this class.
 #[must_use]
 pub fn is_starter(c: char) -> bool {
     CodePointMapData::<CanonicalCombiningClass>::new().get(c)
@@ -83,6 +94,10 @@ mod tests {
     //!
     //! - `White_Space` membership must not change for previously assigned characters;
     //!   `white_space_exhaustive()` pins the complete set.
+    //! - `Default_Ignorable_Code_Point` membership must not change for previously
+    //!   assigned characters; `default_ignorable_exhaustive()` pins the complete set.
+    //!   Canonical normalization and case folding must preserve which characters
+    //!   are default-ignorable for the CI removal step.
     //! - `Soft_Dotted` membership must not change for previously assigned characters;
     //!   `soft_dotted_exhaustive()` pins the complete set.
     //! - The intersection of `Script=Greek` and `General_Category=Letter` must not
@@ -121,6 +136,7 @@ mod tests {
     use super::is_above;
     use super::is_assigned;
     use super::is_control;
+    use super::is_default_ignorable;
     use super::is_greek_letter;
     use super::is_soft_dotted;
     use super::is_starter;
@@ -309,10 +325,12 @@ mod tests {
             let expected = mappings
                 .get(&c)
                 .map_or(input, alloc::string::String::as_str);
+            let folded = case_fold(input);
+            assert_eq!(folded, expected, "unexpected case folding for U+{cp:04X}");
             assert_eq!(
-                case_fold(input),
-                expected,
-                "unexpected case folding for U+{cp:04X}"
+                case_fold(&folded),
+                folded,
+                "case folding the result for U+{cp:04X} changes it"
             );
         }
     }
@@ -398,6 +416,87 @@ mod tests {
                 is_soft_dotted(folded_chars[0]),
                 "Soft_Dotted U+{cp:04X} folds to U+{:04X} which is not Soft_Dotted",
                 folded_chars[0] as u32
+            );
+        }
+    }
+
+    #[test]
+    fn default_ignorable_exhaustive() {
+        // Unicode 18.0.0, including reserved code points in the property.
+        // Source: https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt
+        #[rustfmt::skip]
+        const DEFAULT_IGNORABLE_RANGES: &[core::ops::RangeInclusive<u32>] = &[
+            0x00AD..=0x00AD, 0x034F..=0x034F, 0x061C..=0x061C,
+            0x115F..=0x1160, 0x17B4..=0x17B5, 0x180B..=0x180F,
+            0x200B..=0x200F, 0x202A..=0x202E, 0x2060..=0x206F,
+            0x3164..=0x3164, 0xFE00..=0xFE0F, 0xFEFF..=0xFEFF,
+            0xFFA0..=0xFFA0, 0xFFF0..=0xFFF8, 0x1BCA0..=0x1BCA3,
+            0x1D173..=0x1D17A, 0xE0000..=0xE0FFF,
+        ];
+        let expected: alloc::vec::Vec<_> =
+            DEFAULT_IGNORABLE_RANGES.iter().cloned().flatten().collect();
+        let mut found = alloc::vec::Vec::new();
+        for cp in 0..=0x10_FFFFu32 {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if is_default_ignorable(c) {
+                found.push(cp);
+            }
+        }
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn property_checks_exclude_unassigned_code_points() {
+        let checks = [
+            ("is_whitespace", is_whitespace as fn(char) -> bool),
+            ("is_above", is_above),
+            ("is_soft_dotted", is_soft_dotted),
+            ("is_greek_letter", is_greek_letter),
+            ("is_control", is_control),
+        ];
+        for cp in 0..=0x10_FFFFu32 {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if !is_assigned(c) {
+                for (name, check) in checks {
+                    assert!(!check(c), "{name} returned true for unassigned U+{cp:04X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalization_and_case_fold_preserve_default_ignorables() {
+        for cp in 0..=0x10_FFFFu32 {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if !is_assigned(c) {
+                continue;
+            }
+            let mut encoded = [0; 4];
+            let input: &str = c.encode_utf8(&mut encoded);
+            let decomposed = nfd(input);
+            let ignorable = is_default_ignorable(c);
+            if ignorable {
+                assert_eq!(
+                    decomposed, input,
+                    "default-ignorable U+{cp:04X} has a canonical decomposition"
+                );
+            } else {
+                assert!(
+                    !decomposed.contains(is_default_ignorable),
+                    "canonical decomposition of U+{cp:04X} introduces a default-ignorable character"
+                );
+            }
+            assert!(
+                case_fold(input)
+                    .chars()
+                    .all(|mapped| is_default_ignorable(mapped) == ignorable),
+                "case folding U+{cp:04X} changes whether the result is default-ignorable"
             );
         }
     }
@@ -986,9 +1085,15 @@ mod tests {
     }
 
     #[test]
-    fn is_starter_unassigned() {
-        // Unassigned code points have CCC=0, so they are starters.
-        assert!(is_starter('\u{0378}'));
+    fn is_starter_unassigned_exhaustive() {
+        for cp in 0..=0x10_FFFFu32 {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if !is_assigned(c) {
+                assert!(is_starter(c), "unassigned U+{cp:04X} must be a starter");
+            }
+        }
     }
 
     #[test]
@@ -999,7 +1104,6 @@ mod tests {
 
     #[test]
     fn is_starter_noncharacter() {
-        // Noncharacters have CCC=0, so they are starters.
         assert!(is_starter('\u{FDD0}'));
         assert!(is_starter('\u{FFFE}'));
         assert!(is_starter('\u{FFFF}'));

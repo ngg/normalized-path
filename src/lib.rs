@@ -31,14 +31,15 @@
 //!
 //! **Non-goals:**
 //!
-//! - Not every name that a particular OS accepts is considered valid.  Non-UTF-8
-//!   byte sequences and names that are empty after normalization (including
-//!   whitespace-only names, `.` and `..`) are always rejected.
+//! - Both modes require valid UTF-8 and apply the same
+//!   [filename validation rules](#normalization-pipeline). These rules exclude
+//!   some names that a particular OS accepts.
 //! - A name taken directly from the OS may produce a different OS-compatible form
 //!   after normalization.  For example, a file named `" hello.txt"` (leading space)
 //!   will have the space trimmed, so its OS-compatible form is `"hello.txt"`.
-//! - The OS-compatible form is not guaranteed to be accepted by the OS.  For
-//!   example, it may exceed the OS's path element length limit, or on Apple
+//! - The target filesystem can reject the OS-compatible form. For example,
+//!   Linux preserves `:` in `a:b`, which exFAT rejects. A name may also
+//!   exceed the OS's path element length limit, or on Apple
 //!   platforms the filesystem may require names in Unicode Stream-Safe Text Format
 //!   which the OS-compatible form does not enforce.
 //! - Windows 8.3 short file names (e.g. `PROGRA~1`) are not handled.
@@ -92,13 +93,18 @@
 //!    maps certain ASCII characters to fullwidth to avoid Windows restrictions.  This
 //!    step ensures that the OS-compatible form normalizes back to the same value.
 //!
-//! 3. **Edge trimming** -- strips leading non-control Unicode `White_Space` and
-//!    the entire trailing run of ASCII periods and non-control Unicode `White_Space`.
-//!    For example, `"report. ."` and `"report． "` both normalize to `"report"`.
+//! 3. **Edge trimming** -- strip leading non-control Unicode `White_Space`
+//!    and assigned default-ignorable characters.
+//!    In the trailing run of ASCII periods, non-control whitespace, and
+//!    assigned default-ignorable characters, trim from the first period or
+//!    whitespace onward. For example, `"report.\u{200D}"` becomes
+//!    `"report"`, and `"report\u{200D}."` becomes `"report\u{200D}"` in the
+//!    case-sensitive form.
 //!
-//! 4. **Validation** -- rejects names that are empty after trimming (including `.`
-//!    and `..`), names containing `/`, null bytes (`\0`), characters with the Unicode
-//!    `Control` general category, BOM (U+FEFF), and unassigned Unicode characters.
+//! 4. **Validation** -- rejects names that are empty after trimming (including
+//!    `.`, `..`, and names made entirely of assigned default-ignorable
+//!    characters). It also rejects names containing `/`, null bytes (`\0`),
+//!    Unicode `Control` characters, or unassigned Unicode characters.
 //!    Control characters are invisible and can break terminals and tools. Some
 //!    OSes reject or silently drop them. Unassigned characters are rejected to
 //!    ensure normalization stability across Unicode versions (see [Unicode
@@ -108,16 +114,18 @@
 //!
 //! In **case-insensitive** mode, additional steps are applied after the above:
 //!
-//! 6. **Unicode canonical caseless mapping** -- computes
-//!    `NFD(toCasefold(NFD(X)))`, using locale-independent full case folding.  This
-//!    is the mapping used by the Unicode canonical caseless matching algorithm
-//!    (Definition D145):
-//!    *"A string X is a canonical caseless match for a string Y if and only if:
-//!    NFD(toCasefold(NFD(X))) = NFD(toCasefold(NFD(Y)))"*.  For Unicode 18.0.0,
-//!    `toCasefold(NFD(X))` is already in NFD, so the implementation skips the
-//!    outer NFD as a no-op.
+//! 6. **NFD decomposition** -- canonically decompose the case-sensitive normalized form.
 //!
-//! 7. **Greek mark removal and iota reordering** -- remove U+0300, U+0301,
+//! 7. **Default-ignorable removal** -- remove characters with the Unicode
+//!    `Default_Ignorable_Code_Point` property. If any were removed, apply NFD
+//!    again to reorder newly adjacent combining marks.
+//!
+//! 8. **Unicode canonical caseless mapping** -- apply locale-independent full
+//!    case folding. Unicode canonical caseless matching (Definition D145) uses
+//!    `NFD(toCasefold(NFD(X)))`. The previous step leaves the name in NFD. For
+//!    Unicode 18.0.0, case folding preserves NFD, so the outer NFD is a no-op.
+//!
+//! 9. **Greek mark removal and iota reordering** -- remove U+0300, U+0301,
 //!    U+0302, U+0303, U+0304, U+0306, U+0308, U+0311, U+0313, U+0314, U+0342,
 //!    U+0343, and U+0344 when the nearest preceding starter is a Greek letter
 //!    or the mark is in a run containing a spacing iota (U+03B9, ι) and no
@@ -139,23 +147,23 @@
 //!    `ΑΙ̣` (`"\u{0391}\u{0399}\u{0323}"`) both normalize to
 //!    `α̣ι` (`"\u{03B1}\u{0323}\u{03B9}"`).
 //!
-//! 8. **Dotless-i mapping** -- map U+0131 (ı) to ASCII i.  `toCasefold()` treats
-//!    ı as distinct from i (ı folds to itself), yet `toUppercase(ı)` = I even
-//!    without locale tailoring, and I folds back to i, creating a collision.
+//! 10. **Dotless-i mapping** -- map U+0131 (ı) to ASCII i.  `toCasefold()` treats
+//!     ı as distinct from i (ı folds to itself), yet `toUppercase(ı)` = I even
+//!     without locale tailoring, and I folds back to i, creating a collision.
 //!
-//! 9. **Soft-dotted dot removal** -- strip U+0307 COMBINING DOT ABOVE after any
-//!    `Soft_Dotted` character (e.g. i, j, Cyrillic і/ј), unless an intervening
-//!    starter or CCC=230 Above combiner blocks it (matching the Unicode
-//!    `After_Soft_Dotted` condition).  Because the Greek marks above are removed
-//!    first, such a mark does not block U+0307 removal even when its canonical
-//!    combining class is 230 (Above).  Lithuanian lowercasing inserts U+0307
-//!    after I/J/Į when more accents are above (e.g.
-//!    `lt_lowercase("J\u{0301}")` = `j\u{0307}\u{0301}`), while Lithuanian
-//!    upper/titlecase removes U+0307 after soft-dotted characters (e.g.
-//!    `lt_uppercase("j\u{0307}")` = `J`).  Stripping U+0307 after soft-dotted
-//!    characters ensures stability under both directions.
+//! 11. **Soft-dotted dot removal** -- strip U+0307 COMBINING DOT ABOVE after any
+//!     `Soft_Dotted` character (e.g. i, j, Cyrillic і/ј), unless an intervening
+//!     starter or CCC=230 Above combiner blocks it (matching the Unicode
+//!     `After_Soft_Dotted` condition).  Because the Greek marks above are removed
+//!     first, such a mark does not block U+0307 removal even when its canonical
+//!     combining class is 230 (Above).  Lithuanian lowercasing inserts U+0307
+//!     after I/J/Į when more accents are above (e.g.
+//!     `lt_lowercase("J\u{0301}")` = `j\u{0307}\u{0301}`), while Lithuanian
+//!     upper/titlecase removes U+0307 after soft-dotted characters (e.g.
+//!     `lt_uppercase("j\u{0307}")` = `J`).  Stripping U+0307 after soft-dotted
+//!     characters ensures stability under both directions.
 //!
-//! 10. **Armenian Yew mapping** -- map Armenian U+057E (վ) to U+0582 (ւ) when
+//! 12. **Armenian Yew mapping** -- map Armenian U+057E (վ) to U+0582 (ւ) when
 //!     it immediately follows U+0565 (ե).  Case-folding Armenian U+0587 (և),
 //!     the letter Yew, produces U+0565 (ե) followed by U+0582 (ւ).  ICU root
 //!     upper/title casing produces `ԵՒ`/`Եւ`, which also fold to that sequence.
@@ -163,7 +171,7 @@
 //!     to U+0565 (ե) followed by U+057E (վ).  The contextual replacement makes
 //!     all of these forms normalize identically.
 //!
-//! 11. **HFS Plus Georgian mapping** -- map Nuskhuri U+2D00--U+2D25 to
+//! 13. **HFS Plus Georgian mapping** -- map Nuskhuri U+2D00--U+2D25 to
 //!     Mkhedruli U+10D0--U+10F5.  [HFS Plus case-insensitive comparison]
 //!     pairs Asomtavruli U+10A0--U+10C5 with that Mkhedruli range.  Unicode
 //!     case folding maps those Asomtavruli letters to Nuskhuri.  For example,
@@ -172,7 +180,7 @@
 //!
 //!     [HFS Plus case-insensitive comparison]: https://github.com/apple-oss-distributions/hfs/blob/main/core/UCStringCompareData.h#L200-L237
 //!
-//! 12. **NFC composition** -- canonical composition to produce the compact, standard form.
+//! 14. **NFC composition** -- canonical composition to produce the compact, standard form.
 //!
 //! # OS compatibility mapping
 //!
@@ -181,15 +189,16 @@
 //! from the case-sensitive normalized form, by applying the following additional
 //! steps:
 //!
-//! - **Windows**: the characters and patterns listed in the Windows
-//!   [naming conventions](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)
-//!   are handled by mapping them to visually similar fullwidth Unicode equivalents:
-//!   forbidden characters (`< > : " \ | ? *`) and the first character of
-//!   reserved device names (`CON`, `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`,
-//!   `COM0`--`COM9`, `LPT0`--`LPT9`, and their superscript-digit variants).
-//!   The device check ignores ASCII spaces at the end of the stem before the
-//!   first period and applies the same case-folding rules as case-insensitive
-//!   normalization.
+//! - **Windows**: map forbidden characters (`< > : " \ | ? *`) to their
+//!   fullwidth equivalents. In both modes, check for device names using the
+//!   case-insensitive normalized form. Take the part before the first ASCII
+//!   period, or the whole name if there is no period, and trim trailing ASCII
+//!   spaces from that stem. On an exact match with `CON`, `CONIN$`, `CONOUT$`,
+//!   `PRN`, `AUX`, `NUL`, `COM0`--`COM9`, `LPT0`--`LPT9`, or the `COM` and
+//!   `LPT` variants with `¹`, `²`, or `³`, map the first letter of the Windows
+//!   spelling to fullwidth. Spaces and default-ignorable characters that
+//!   survived shared edge trimming stay in the emitted spelling.
+//!   See the [Windows naming conventions](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions).
 //! - **Apple platforms**: converted using [`CFStringGetFileSystemRepresentation`](https://developer.apple.com/documentation/corefoundation/cfstringgetfilesystemrepresentation(_:_:_:))
 //!   as recommended by Apple's documentation (produces a representation similar to NFD).
 //! - **Other platforms**: the OS-compatible form is identical to the case-sensitive
@@ -385,6 +394,7 @@ pub mod test_helpers {
     pub use crate::normalize::map_fullwidth;
     pub use crate::normalize::normalize_ci_from_normalized_cs;
     pub use crate::normalize::normalize_cs;
+    pub use crate::normalize::trim_path_element;
     pub use crate::normalize::validate_path_element;
     pub use crate::os::apple_compatible_from_normalized_cs;
     pub use crate::os::apple_compatible_from_normalized_cs_fallback;
@@ -393,6 +403,7 @@ pub mod test_helpers {
     pub use crate::os::windows_compatible_from_normalized_cs;
     pub use crate::os::windows_stem;
     pub use crate::unicode::case_fold;
+    pub use crate::unicode::is_default_ignorable;
     pub use crate::unicode::is_starter;
     pub use crate::unicode::is_whitespace;
     pub use crate::unicode::nfc;

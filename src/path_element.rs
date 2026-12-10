@@ -578,6 +578,9 @@ impl<'a, S> PathElementGeneric<'a, S> {
 
     /// Returns the OS-compatible presentation form of the path element name.
     ///
+    /// Individual filesystems may impose additional restrictions. For example,
+    /// on Linux this returns `a:b` unchanged, which exFAT rejects.
+    ///
     /// ```
     /// # use normalized_path::PathElementCS;
     /// let pe = PathElementCS::new("hello.txt")?;
@@ -824,12 +827,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_device_spellings_round_trip_after_suffix_trimming() {
+    fn windows_device_spellings_round_trip_after_edge_trimming() {
         for (input, windows_spelling) in [
             ("CONIN$ ． .", "ＣONIN$"),
             ("conın$ .txt．", "ｃonın$ .txt"),
             ("CoNoUt$ .log．", "ＣoNoUt$ .log"),
             ("NUL  .txt. ", "ＮUL  .txt"),
+            ("\u{200D}NUL.txt", "ＮUL.txt"),
+            ("N\u{00AD}UL.txt", "Ｎ\u{00AD}UL.txt"),
+            ("NUL \u{200D}.txt", "ＮUL \u{200D}.txt"),
         ] {
             for sensitivity in [CaseSensitivity::Sensitive, CaseSensitivity::Insensitive] {
                 let original = PathElement::new(input, sensitivity).unwrap();
@@ -873,6 +879,102 @@ mod tests {
             pe.normalized(),
             normalize_ci_from_normalized_cs(&cs).as_ref()
         );
+    }
+
+    #[test]
+    fn path_element_ci_ignores_default_ignorables_for_comparison() {
+        for (input, expected) in [
+            ("co\u{00AD}operate.txt", "cooperate.txt"),
+            ("re\u{FEFF}port", "report"),
+            ("👩\u{200D}🔬", "👩🔬"),
+            ("می\u{200C}روم", "میروم"),
+            ("✈\u{FE0E}", "✈"),
+            ("✈\u{FE0F}", "✈"),
+            ("字\u{E0100}", "字"),
+            ("\u{1820}\u{180B}", "\u{1820}"),
+        ] {
+            let cs = PathElementCS::new(input).unwrap();
+            let ci = PathElementCI::new(input).unwrap();
+            assert_eq!(cs.normalized(), input);
+            assert_eq!(ci.normalized(), expected);
+            assert_eq!(cs.os_compatible(), input);
+            assert_eq!(ci.os_compatible(), input);
+            assert_eq!(
+                PathElementCI::new(ci.os_compatible()).unwrap().normalized(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn path_element_trims_default_ignorables_at_edges() {
+        for (input, cs_expected, ci_expected) in [
+            ("report.\u{200D}\u{200C}", "report", "report"),
+            ("report\u{200D}.", "report\u{200D}", "report"),
+            ("\u{200D} report", "report", "report"),
+            ("\u{200D}report", "report", "report"),
+            (" \u{200D}report", "report", "report"),
+            ("\u{FEFF}report", "report", "report"),
+            (" \u{FEFF}\u{200D}report", "report", "report"),
+            ("report.\u{FEFF} ", "report", "report"),
+            ("report\u{FEFF}", "report\u{FEFF}", "report"),
+        ] {
+            let cs = PathElementCS::new(input).unwrap();
+            let ci = PathElementCI::new(input).unwrap();
+            assert_eq!(cs.normalized(), cs_expected);
+            assert_eq!(ci.normalized(), ci_expected);
+            assert_eq!(cs.os_compatible(), cs_expected);
+            assert_eq!(ci.os_compatible(), cs_expected);
+        }
+    }
+
+    #[test]
+    fn path_element_default_ignorable_edges_exhaustive() {
+        use alloc::format;
+
+        use crate::unicode::is_assigned;
+        use crate::unicode::is_default_ignorable;
+
+        for c in '\0'..=char::MAX {
+            if !is_default_ignorable(c) || !is_assigned(c) {
+                continue;
+            }
+            let with_ignorable = format!("x{c}");
+            for (input, expected_cs) in [
+                (format!("{c}x"), "x"),
+                (format!("x{c}"), with_ignorable.as_str()),
+                (format!("x.{c}"), "x"),
+                (format!("x{c}."), with_ignorable.as_str()),
+                (format!("x {c}"), "x"),
+                (format!("x{c} "), with_ignorable.as_str()),
+            ] {
+                let cs = PathElementCS::new(input.as_str()).unwrap();
+                let ci = PathElementCI::new(input.as_str()).unwrap();
+                assert_eq!(cs.normalized(), expected_cs, "{input:?}");
+                assert_eq!(ci.normalized(), "x", "{input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn path_element_rejects_empty_after_ignorable_removal_in_both_modes() {
+        for input in ["\u{00AD}", "\u{200D} \u{200D}", ".\u{200D}.", "..\u{FE0F}"] {
+            for cs in [CaseSensitivity::Sensitive, CaseSensitivity::Insensitive] {
+                let err = PathElement::new(input, cs).unwrap_err();
+                assert_eq!(err.kind, ErrorKind::Empty, "{input:?}");
+                assert_eq!(err.original, input);
+            }
+        }
+    }
+
+    #[test]
+    fn path_element_rejects_unassigned_default_ignorables() {
+        for input in ["a\u{2065}b", "\u{2065} a", "a.\u{2065}"] {
+            for cs in [CaseSensitivity::Sensitive, CaseSensitivity::Insensitive] {
+                let err = PathElement::new(input, cs).unwrap_err();
+                assert_eq!(err.kind, ErrorKind::ContainsUnassignedChar, "{input:?}");
+            }
+        }
     }
 
     #[test]

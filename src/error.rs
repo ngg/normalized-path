@@ -19,9 +19,6 @@ pub enum ErrorKind {
     /// excluding null which has its own variant.
     ContainsControlCharacter,
 
-    /// The name contains a BOM (U+FEFF).
-    ContainsBom,
-
     /// The byte input is not valid UTF-8.
     InvalidUtf8,
 
@@ -47,7 +44,6 @@ impl core::fmt::Display for ErrorKind {
             Self::ContainsControlCharacter => {
                 f.write_str("path element contains a control character")
             }
-            Self::ContainsBom => f.write_str("path element contains a BOM"),
             Self::InvalidUtf8 => f.write_str("path element contains invalid UTF-8"),
             Self::ContainsUnassignedChar => {
                 f.write_str("path element contains an unassigned character")
@@ -77,7 +73,6 @@ impl core::fmt::Display for ErrorKind {
 /// assert_eq!(PathElementCS::new("a/b").unwrap_err().kind, ErrorKind::ContainsForwardSlash);
 /// assert_eq!(PathElementCS::new("a\0b").unwrap_err().kind, ErrorKind::ContainsNullByte);
 /// assert_eq!(PathElementCS::new("a\x01b").unwrap_err().kind, ErrorKind::ContainsControlCharacter);
-/// assert_eq!(PathElementCS::new("\u{FEFF}a").unwrap_err().kind, ErrorKind::ContainsBom);
 /// assert_eq!(PathElementCS::from_bytes(b"\xff").unwrap_err().kind, ErrorKind::InvalidUtf8);
 /// assert_eq!(PathElementCS::new("\u{0378}").unwrap_err().kind, ErrorKind::ContainsUnassignedChar);
 /// ```
@@ -147,10 +142,6 @@ mod tests {
         assert_eq!(
             ErrorKind::ContainsControlCharacter.to_string(),
             "path element contains a control character"
-        );
-        assert_eq!(
-            ErrorKind::ContainsBom.to_string(),
-            "path element contains a BOM"
         );
         assert_eq!(
             ErrorKind::InvalidUtf8.to_string(),
@@ -228,13 +219,6 @@ mod tests {
         let err = crate::PathElementCS::new("a\x01b").unwrap_err();
         assert_eq!(err.kind, ErrorKind::ContainsControlCharacter);
         assert_eq!(err.original, "a\x01b");
-    }
-
-    #[test]
-    fn path_element_error_bom() {
-        let err = crate::PathElementCS::new("\u{FEFF}hello").unwrap_err();
-        assert_eq!(err.kind, ErrorKind::ContainsBom);
-        assert_eq!(err.original, "\u{FEFF}hello");
     }
 
     #[test]

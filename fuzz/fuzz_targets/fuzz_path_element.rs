@@ -8,12 +8,14 @@ use icu_casemap::options::TrailingCase;
 use icu_locale_core::langid;
 use libfuzzer_sys::fuzz_target;
 use normalized_path::CaseSensitivity;
+use normalized_path::ErrorKind;
 use normalized_path::PathElement;
 use normalized_path::test_helpers::apple_compatible_from_normalized_cs;
 #[cfg(target_vendor = "apple")]
 use normalized_path::test_helpers::apple_compatible_from_normalized_cs_fallback;
 use normalized_path::test_helpers::case_fold;
 use normalized_path::test_helpers::fixup_case_fold;
+use normalized_path::test_helpers::is_default_ignorable;
 use normalized_path::test_helpers::is_reserved_windows_stem;
 use normalized_path::test_helpers::is_whitespace;
 use normalized_path::test_helpers::map_fullwidth;
@@ -22,6 +24,7 @@ use normalized_path::test_helpers::nfc;
 use normalized_path::test_helpers::nfd;
 use normalized_path::test_helpers::normalize_ci_from_normalized_cs;
 use normalized_path::test_helpers::normalize_cs;
+use normalized_path::test_helpers::trim_path_element;
 use normalized_path::test_helpers::validate_path_element;
 use normalized_path::test_helpers::windows_compatible_from_normalized_cs;
 use normalized_path::test_helpers::windows_stem;
@@ -81,7 +84,7 @@ fn check_icu_casing(input: &str, check: impl Fn(&str, &str)) {
     }
 }
 
-fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
+fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) -> Result<PathElement<'_>, ErrorKind> {
     // Construct via from_bytes — rejects invalid UTF-8.
     let pe = match PathElement::from_bytes(data, cs) {
         Ok(pe) => pe,
@@ -89,12 +92,11 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
             #[cfg(target_vendor = "apple")]
             assert_ne!(
                 err.kind,
-                normalized_path::ErrorKind::GetFileSystemRepresentationError,
+                ErrorKind::GetFileSystemRepresentationError,
                 "PathElement construction failed with GetFileSystemRepresentationError\n\
                  data: {data:?}"
             );
-            let _ = err;
-            return;
+            return Err(err.kind);
         }
     };
     let input = pe.original();
@@ -111,6 +113,8 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     validate_path_element(normalized).expect("validate_path_element must accept normalized output");
     validate_path_element(pe.os_compatible())
         .expect("validate_path_element must accept os_compatible output");
+    let cs_normalized =
+        normalize_cs(input).expect("accepted input failed case-sensitive normalization");
 
     // from_bytes and new must produce the same original.
     let pe_str =
@@ -142,23 +146,27 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         pe.os_compatible()
     );
 
-    // Canonical decomposition and CI folding must preserve whether a name matches a reserved device.
-    let folded_stem = normalize_ci_from_normalized_cs(windows_stem(normalized));
-    let reserved = is_reserved_windows_stem(&folded_stem);
+    // Case folding and the fixups must preserve whether a name matches a reserved device.
+    let ci_normalized = normalize_ci_from_normalized_cs(normalized);
+    let reserved = is_reserved_windows_stem(windows_stem(&ci_normalized));
     let check_reserved_name_mapping = |transformation: &str, name: &str| {
+        let cs_name = normalize_cs(name).expect("transformed name must be valid in CS mode");
         if reserved {
             assert!(
-                name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()),
+                cs_name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic()),
                 "reserved name starts with non-ASCII-letter after {transformation}\n\
                  normalized: {normalized:?}\n\
                  transformed: {name:?}"
             );
         }
 
-        let windows_spelling = windows_compatible_from_normalized_cs(name, None);
+        let windows_spelling = windows_compatible_from_normalized_cs(&cs_name, None);
         // Use the first character after forbidden-character mapping as the baseline.
         let first_letter_changed =
-            name.chars().next().map(map_windows_forbidden) != windows_spelling.chars().next();
+            cs_name.chars().next().map(map_windows_forbidden) != windows_spelling.chars().next();
         assert_eq!(
             first_letter_changed, reserved,
             "Windows mapping of the first character differs after {transformation}\n\
@@ -202,16 +210,18 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
     check("map_fullwidth", &map_fullwidth(input));
     check("unmap_fullwidth", &unmap_fullwidth(input));
 
-    // Applying an OS mapping to the original spelling must preserve its normalized form.
-    let windows_compatible = windows_compatible_from_normalized_cs(input, None);
-    let folded_windows_stem = normalize_ci_from_normalized_cs(windows_stem(&windows_compatible));
+    // The Windows spelling of the CS form must round-trip to the original normalized value.
+    let windows_compatible = windows_compatible_from_normalized_cs(&cs_normalized, None);
+    let ci_windows_spelling = normalize_ci_from_normalized_cs(&windows_compatible);
     assert!(
-        !is_reserved_windows_stem(&folded_windows_stem),
+        !is_reserved_windows_stem(windows_stem(&ci_windows_spelling)),
         "Windows spelling matches a DOS device\n\
          original input: {input:?}\n\
          Windows spelling: {windows_compatible:?}"
     );
     check("windows_compatible_from_normalized_cs", &windows_compatible);
+
+    // Applying the Apple mapping to the original spelling must preserve its normalized form.
     check(
         "apple_compatible_from_normalized_cs",
         &apple_compatible_from_normalized_cs(input).unwrap(),
@@ -237,8 +247,22 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
             .map(|&byte| suffix_chars[usize::from(byte) % suffix_chars.len()]),
     );
     check("trailing_periods_and_whitespace", &with_suffix);
+    with_suffix.insert_str(0, "\u{034F} \u{FEFF} \u{200D}");
+    with_suffix.push('\u{200D}');
+    check("trim_edges_with_leading_bom", &with_suffix);
 
     if cs == CaseSensitivity::Sensitive {
+        assert!(
+            normalized
+                .chars()
+                .filter(|&c| is_default_ignorable(c))
+                .eq(trim_path_element(&map_fullwidth(&nfd_input))
+                    .chars()
+                    .filter(|&c| is_default_ignorable(c))),
+            "case-sensitive normalization changed default-ignorables after edge trimming\n\
+             input: {input:?}\n\
+             normalized: {normalized:?}"
+        );
         let from_normalized = PathElement::new(normalized, cs)
             .expect("assertion error: new failed on case-sensitive normalized output");
         assert_eq!(
@@ -249,6 +273,18 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
              normalized: {normalized:?}"
         );
     } else {
+        assert!(
+            !normalized.contains(is_default_ignorable),
+            "case-insensitive normalized form retains default-ignorable characters: {normalized:?}"
+        );
+        if input.contains(is_default_ignorable) {
+            let stripped: String = input
+                .chars()
+                .filter(|&c| !is_default_ignorable(c))
+                .collect();
+            check("remove_default_ignorables", &stripped);
+        }
+
         // fixup_case_fold() consumes case-folded NFD directly, so case folding must preserve NFD.
         let folded_nfd_input = case_fold(&nfd_input);
         assert_eq!(
@@ -264,8 +300,6 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
         check("fixup_case_fold", &fixup_case_fold(input));
 
         // Applying CS normalization first must give the same result in CI.
-        let cs_normalized =
-            normalize_cs(input).expect("accepted input failed case-sensitive normalization");
         check("normalize_sensitive", &cs_normalized);
 
         // Compare the standalone CI stage with the constructor.
@@ -281,7 +315,7 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
 
         assert_eq!(
             windows_compatible_from_normalized_cs(&cs_normalized, Some(normalized)),
-            windows_compatible_from_normalized_cs(&cs_normalized, None),
+            windows_compatible,
             "Windows spelling differs when reusing the CI form\n\
              original input: {input:?}\n\
              cs_normalized:  {cs_normalized:?}\n\
@@ -360,6 +394,7 @@ fn fuzz_normalize(data: &[u8], cs: CaseSensitivity) {
          got:           {:?}",
         pe_rt.normalized()
     );
+    Ok(pe)
 }
 
 fn fuzz_iota_casing(data: &[u8]) {
@@ -381,7 +416,7 @@ fn fuzz_iota_casing(data: &[u8]) {
         ends[usize::from(end) % ends.len()],
     ]
     .concat();
-    fuzz_normalize(input.as_bytes(), CaseSensitivity::Insensitive);
+    let _ = fuzz_normalize(input.as_bytes(), CaseSensitivity::Insensitive);
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -411,7 +446,20 @@ fuzz_target!(|data: &[u8]| {
             );
         }
     }
-    fuzz_normalize(data, CaseSensitivity::Sensitive);
-    fuzz_normalize(data, CaseSensitivity::Insensitive);
+    match (
+        fuzz_normalize(data, CaseSensitivity::Sensitive),
+        fuzz_normalize(data, CaseSensitivity::Insensitive),
+    ) {
+        (Ok(cs), Ok(ci)) => assert_eq!(
+            cs.os_compatible(),
+            ci.os_compatible(),
+            "OS-compatible spelling differs between case sensitivities for {data:?}"
+        ),
+        (cs, ci) => assert_eq!(
+            cs.err(),
+            ci.err(),
+            "validation differs between case sensitivities for {data:?}"
+        ),
+    }
     fuzz_iota_casing(data);
 });

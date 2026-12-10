@@ -8,6 +8,7 @@ from urllib.request import urlopen
 
 FILES = [
     "UnicodeData.txt",
+    "DerivedCoreProperties.txt",
     "DerivedNormalizationProps.txt",
     "PropList.txt",
     "Scripts.txt",
@@ -179,6 +180,9 @@ class Unicode:
         self.chars = characters(files["UnicodeData.txt"])
         self.assigned = {cp for cp in self.chars if not 0xD800 <= cp <= 0xDFFF}
         self.space = property_set(files["PropList.txt"], "White_Space")
+        self.ignorable = property_set(
+            files["DerivedCoreProperties.txt"], "Default_Ignorable_Code_Point"
+        )
         self.soft = property_set(files["PropList.txt"], "Soft_Dotted")
         greek = property_set(files["Scripts.txt"], "Greek")
         self.greek_letter = {
@@ -318,6 +322,34 @@ def compare(old_version, old, new_version, new):
             (f"U+{cp:04X}" for cp in sorted((old.space ^ new.space) & old.assigned)),
         ),
         (
+            "Default_Ignorable_Code_Point membership changed for old characters",
+            (
+                f"U+{cp:04X}"
+                for cp in sorted((old.ignorable ^ new.ignorable) & old.assigned)
+            ),
+        ),
+        (
+            "Canonical decomposition involves a default-ignorable character",
+            (
+                f"U+{cp:04X} -> {codepoints(mapping)}"
+                for cp, (_, _, _, (tag, mapping)) in new.chars.items()
+                if not tag
+                and mapping
+                and (cp in new.ignorable or not new.ignorable.isdisjoint(mapping))
+            ),
+        ),
+        (
+            "Case folding changes default-ignorable membership",
+            (
+                f"U+{cp:04X} -> {codepoints(mapping)}"
+                for cp, mapping in new.fold.items()
+                if any(
+                    (cp in new.ignorable) != (target in new.ignorable)
+                    for target in mapping
+                )
+            ),
+        ),
+        (
             "Soft_Dotted membership changed for old characters",
             (f"U+{cp:04X}" for cp in sorted((old.soft ^ new.soft) & old.assigned)),
         ),
@@ -358,10 +390,8 @@ def compare(old_version, old, new_version, new):
     print(f"Unicode {old_version} -> {new_version}: INCOMPATIBLE")
     for name, problems in failures:
         print(f"\n{name} ({len(problems)}):")
-        for problem in problems[:10]:
+        for problem in problems:
             print(f"  {problem}")
-        if len(problems) > 10:
-            print(f"  ... and {len(problems) - 10} more")
     print(f"\n{passed} checks passed, {len(failures)} failed")
     return False
 

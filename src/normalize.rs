@@ -6,6 +6,7 @@ use crate::unicode::case_fold;
 use crate::unicode::is_above;
 use crate::unicode::is_assigned;
 use crate::unicode::is_control;
+use crate::unicode::is_default_ignorable;
 use crate::unicode::is_greek_letter;
 use crate::unicode::is_soft_dotted;
 use crate::unicode::is_starter;
@@ -167,40 +168,71 @@ fn is_removed_greek_mark(c: char) -> bool {
 
 /// Normalize a plaintext path element name case-sensitively.
 ///
-/// Pipeline: NFD → fullwidth mapping → edge trimming →
-/// validation → NFC.
+/// Pipeline: NFD → fullwidth mapping → edge trimming → validation → NFC.
 ///
 /// # Errors
 /// Returns an error if the name is invalid.
 pub fn normalize_cs(name: &str) -> ResultKind<Cow<'_, str>> {
     let s = nfd(name);
     let s = map_fullwidth(&s);
-    let s = s.trim_start_matches(|c| is_whitespace(c) && !is_control(c));
-    let s = s.trim_end_matches(|c| c == '.' || (is_whitespace(c) && !is_control(c)));
+    let s = trim_path_element(&s);
     validate_path_element(s)?;
     let s = nfc(s);
     debug_assert!(validate_path_element(&s).is_ok());
     Ok(cow(s.chars(), name))
 }
 
+/// Trims the edges of a path element name before validation.
+#[must_use]
+pub fn trim_path_element(s: &str) -> &str {
+    // Leave controls and unassigned code points for validation.
+    let s = s.trim_start_matches(|c| {
+        (is_whitespace(c) || is_default_ignorable(c)) && !is_control(c) && is_assigned(c)
+    });
+    // Scan the trailing run of periods, whitespace, and default-ignorables.
+    // Trim from its first period or whitespace, keeping any ignorables before it.
+    let mut end = s.len();
+    for (index, c) in s.char_indices().rev() {
+        let is_period_or_whitespace = c == '.' || is_whitespace(c);
+        if (!is_period_or_whitespace && !is_default_ignorable(c))
+            || is_control(c)
+            || !is_assigned(c)
+        {
+            break;
+        }
+        if is_period_or_whitespace {
+            end = index;
+        }
+    }
+    &s[..end]
+}
+
 /// Derive the case-insensitive normalized form from an already case-sensitive normalized name.
 ///
-/// Applies NFD, case folding, post-case-fold fixup ([`fixup_case_fold()`]), and NFC
-/// to a CS-normalized name. Skips the steps already applied by CS normalization
-/// (trim, fullwidth, validation).
+/// Decomposes the name, removes default-ignorable characters, and restores
+/// canonical order before folding. CS normalization has already handled validation
+/// and edge trimming.
 #[must_use]
 pub fn normalize_ci_from_normalized_cs(cs_normalized: &str) -> Cow<'_, str> {
     let s = nfd(cs_normalized);
+    let stripped;
+    let s = if s.contains(is_default_ignorable) {
+        stripped = cow(s.chars().filter(|&c| !is_default_ignorable(c)), &s);
+        // An ignorable starter can keep adjacent combining marks apart.
+        nfd(&stripped)
+    } else {
+        s
+    };
     let s = case_fold(&s);
     let s = fixup_case_fold(&s);
     let s = nfc(&s);
     cow(s.chars(), cs_normalized)
 }
 
-/// Validate a normalized path element name.
+/// Validate a path element name after edge trimming.
 ///
-/// Rejects empty strings and names containing `/`, `\0`, Unicode `Control`
-/// characters, BOM (U+FEFF), or unassigned Unicode characters.
+/// Rejects empty names and names containing `/`, `\0`, Unicode `Control`
+/// characters, or unassigned Unicode characters.
 ///
 /// # Errors
 /// Returns an error if the name is invalid.
@@ -212,7 +244,6 @@ pub fn validate_path_element(name: &str) -> ResultKind<()> {
         match c {
             '\0' => return Err(ErrorKind::ContainsNullByte),
             _ if is_control(c) => return Err(ErrorKind::ContainsControlCharacter),
-            '\u{FEFF}' => return Err(ErrorKind::ContainsBom),
             '/' => return Err(ErrorKind::ContainsForwardSlash),
             _ if !is_assigned(c) => return Err(ErrorKind::ContainsUnassignedChar),
             _ => {}
@@ -546,16 +577,10 @@ mod tests {
     // --- normalize ---
 
     #[test]
-    fn normalize_rejects_leading_bom() {
-        assert_eq!(
-            normalize_cs("\u{FEFF}hello.txt"),
-            Err(ErrorKind::ContainsBom)
-        );
-    }
-
-    #[test]
-    fn normalize_rejects_interior_bom() {
-        assert_eq!(normalize_cs("he\u{FEFF}llo"), Err(ErrorKind::ContainsBom));
+    fn normalize_trims_leading_bom() {
+        for input in ["\u{FEFF}hello.txt", " \u{FEFF}\u{FEFF} hello.txt"] {
+            assert_eq!(normalize_cs(input).unwrap(), "hello.txt");
+        }
     }
 
     #[test]
@@ -791,12 +816,12 @@ mod tests {
 
     #[test]
     fn normalize_bom_only_rejected() {
-        assert_eq!(normalize_cs("\u{FEFF}"), Err(ErrorKind::ContainsBom));
+        assert_eq!(normalize_cs("\u{FEFF}"), Err(ErrorKind::Empty));
     }
 
     #[test]
     fn normalize_bom_dot_rejected() {
-        assert_eq!(normalize_cs("\u{FEFF}."), Err(ErrorKind::ContainsBom));
+        assert_eq!(normalize_cs("\u{FEFF}."), Err(ErrorKind::Empty));
     }
 
     // --- validate_path_element ---
@@ -825,8 +850,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_accepts_periods() {
-        for name in [".", "..", "..."] {
+    fn validate_accepts_periods_in_nonempty_names() {
+        for name in [".a", "a..", "a...", ".\u{200D}a."] {
             assert!(validate_path_element(name).is_ok());
         }
     }
@@ -862,18 +887,6 @@ mod tests {
                 "expected ContainsControlCharacter for U+{cp:04X}"
             );
         }
-    }
-
-    #[test]
-    fn validate_bom_rejected() {
-        assert_eq!(
-            validate_path_element("\u{FEFF}hello"),
-            Err(ErrorKind::ContainsBom)
-        );
-        assert_eq!(
-            validate_path_element("he\u{FEFF}llo"),
-            Err(ErrorKind::ContainsBom)
-        );
     }
 
     #[test]
@@ -1302,34 +1315,54 @@ mod tests {
     }
 
     #[test]
-    fn ci_from_cs_preserves_zwj() {
-        let result = normalize_ci_from_normalized_cs("a\u{200D}b");
-        assert!(matches!(result, Cow::Borrowed(_)));
-        assert_eq!(result, "a\u{200D}b");
+    fn ci_from_cs_removes_zwj() {
+        assert_eq!(normalize_ci_from_normalized_cs("a\u{200D}b"), "ab");
     }
 
     #[test]
-    fn ci_from_cs_preserves_zwnj() {
-        let result = normalize_ci_from_normalized_cs("a\u{200C}b");
-        assert!(matches!(result, Cow::Borrowed(_)));
-        assert_eq!(result, "a\u{200C}b");
+    fn ci_from_cs_removes_zwnj() {
+        assert_eq!(normalize_ci_from_normalized_cs("a\u{200C}b"), "ab");
     }
 
     #[test]
-    fn ci_from_cs_zwj_between_i_and_dot() {
-        // ZWJ is a starter (CCC=0), so it blocks dot stripping.
+    fn ci_from_cs_removes_ignorables_before_dot_stripping() {
+        for input in [
+            "i\u{200C}\u{0307}",
+            "i\u{200D}\u{0307}",
+            "i\u{034F}\u{0307}",
+        ] {
+            assert_eq!(normalize_ci_from_normalized_cs(input), "i", "{input:?}");
+        }
+    }
+
+    #[test]
+    fn ci_from_cs_reorders_marks_after_removing_ignorables() {
         assert_eq!(
-            normalize_ci_from_normalized_cs("i\u{200D}\u{0307}"),
-            "i\u{200D}\u{0307}"
+            normalize_ci_from_normalized_cs("e\u{0315}\u{034F}\u{0323}"),
+            "\u{1EB9}\u{0315}"
+        );
+        assert_eq!(
+            normalize_ci_from_normalized_cs("\u{1FB3}\u{034F}\u{0323}"),
+            "α\u{0323}ι"
         );
     }
 
     #[test]
-    fn ci_from_cs_zwnj_between_i_and_dot() {
-        // ZWNJ is a starter (CCC=0), so it blocks dot stripping.
-        assert_eq!(
-            normalize_ci_from_normalized_cs("i\u{200C}\u{0307}"),
-            "i\u{200C}\u{0307}"
-        );
+    fn normalize_cs_trims_default_ignorables_at_edges() {
+        for (input, expected) in [
+            ("report.\u{200D}\u{200C}", "report"),
+            ("report\u{200D}.", "report\u{200D}"),
+            ("\u{200D} report", "report"),
+            (" \u{200D}report", "report"),
+            ("\u{200D}report", "report"),
+            (
+                " \u{200D}\u{2003}\u{2060}report\u{FE0F}．\u{034F} ",
+                "report\u{FE0F}",
+            ),
+            ("✈\u{FE0F}", "✈\u{FE0F}"),
+            ("a.\u{200D} b", "a.\u{200D} b"),
+        ] {
+            assert_eq!(normalize_cs(input).unwrap(), expected, "{input:?}");
+        }
     }
 }

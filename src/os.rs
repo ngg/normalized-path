@@ -81,11 +81,10 @@ pub fn is_reserved_windows_stem(folded_stem: &str) -> bool {
     WINDOWS_RESERVED.contains(&folded_stem)
 }
 
-/// Windows compatibility mapping for forbidden characters and reserved names.
+/// Map a case-sensitive normalized name to a Windows-compatible spelling.
 ///
-/// The optional `ci_normalized` argument is the case-insensitive normalized form
-/// of the whole name `s`. The device check extracts the stem from that form
-/// when provided. Otherwise it folds the stem of the Windows spelling.
+/// The device check takes the stem from the CI form of the whole name. It
+/// reuses `ci_normalized` when supplied and otherwise folds the Windows spelling.
 ///
 /// # Panics
 /// Should never panic.
@@ -98,22 +97,27 @@ pub fn windows_compatible_from_normalized_cs<'a>(
     let result = cow(s.chars().map(map_windows_forbidden), s);
 
     // Forbidden-character mapping preserves stem boundaries and cannot introduce a device match.
-    let stem = match ci_normalized {
-        Some(ci) => Cow::Borrowed(windows_stem(ci)),
-        None => normalize_ci_from_normalized_cs(windows_stem(&result)),
+    let ci_normalized = match ci_normalized {
+        Some(ci) => Cow::Borrowed(ci),
+        // Fold the whole name so CS and CI extract the stem the same way. This is
+        // fast enough in practice, and long extensions are uncommon. If that ever
+        // matters, we could investigate folding only the part before the first period.
+        None => normalize_ci_from_normalized_cs(&result),
     };
-    if is_reserved_windows_stem(&stem) {
-        let mut owned = result.into_owned();
-        let first = owned.as_bytes()[0];
+    if is_reserved_windows_stem(windows_stem(&ci_normalized)) {
+        let first = result
+            .chars()
+            .next()
+            .expect("reserved name must contain a letter");
         debug_assert!(
             first.is_ascii_alphabetic(),
-            "reserved name starts with non-ASCII-letter: {:?}",
-            first as char,
+            "reserved name starts with non-ASCII-letter: {first:?}",
         );
-        let fullwidth = char::from_u32(u32::from(first) + 0xFEE0)
-            .expect("reserved name starts with non-ASCII-alphabetic byte");
+        let fullwidth =
+            char::from_u32(u32::from(first) + 0xFEE0).expect("invalid fullwidth letter");
         let mut buf = [0u8; 3];
-        owned.replace_range(..1, fullwidth.encode_utf8(&mut buf));
+        let mut owned = result.into_owned();
+        owned.replace_range(..first.len_utf8(), fullwidth.encode_utf8(&mut buf));
         return Cow::Owned(owned);
     }
 
@@ -207,8 +211,6 @@ mod tests {
     use super::apple_compatible_from_normalized_cs;
     use super::os_compatible_from_normalized_cs;
     use super::windows_compatible_from_normalized_cs;
-    use crate::unicode::case_fold;
-    use crate::unicode::nfd;
 
     // --- windows_compatible_from_normalized_cs ---
 
@@ -278,7 +280,7 @@ mod tests {
             ("cOnOuT$ .txt", "conout$ .txt", "ｃOnOuT$ .txt"),
             ("conın$", "conin$", "ｃonın$"),
             ("CONİN$ .txt", "conin$ .txt", "ＣONİN$ .txt"),
-            ("ConI\u{0307}n$.txt", "conin$.txt", "ＣonI\u{0307}n$.txt"),
+            ("Conİn$.txt", "conin$.txt", "Ｃonİn$.txt"),
             ("NUL .txt", "nul .txt", "ＮUL .txt"),
             ("COM²  .log", "com²  .log", "ＣOM²  .log"),
             (
@@ -293,11 +295,11 @@ mod tests {
     }
 
     #[test]
-    fn win_escapes_reserved_names_after_nfd_and_case_fold() {
-        let name = "CONİN$ .txt";
+    fn win_escapes_conin_with_dotted_i() {
         let ci_normalized = "conin$ .txt";
-        assert_windows_spelling(&nfd(name), ci_normalized, "ＣONI\u{0307}N$ .txt");
-        assert_windows_spelling(&case_fold(name), ci_normalized, "ｃoni\u{0307}n$ .txt");
+        assert_windows_spelling("CONİN$ .txt", ci_normalized, "ＣONİN$ .txt");
+        assert_windows_spelling("coni\u{0307}n$ .txt", ci_normalized, "ｃoni\u{0307}n$ .txt");
+        assert_windows_spelling("CoNİn$ .txt", ci_normalized, "ＣoNİn$ .txt");
     }
 
     #[test]
@@ -318,6 +320,22 @@ mod tests {
             (".gitignore", ".gitignore"),
         ] {
             assert_windows_spelling(name, ci_normalized, name);
+        }
+    }
+
+    #[test]
+    fn win_device_check_ignores_default_ignorables() {
+        for (name, ci_normalized, expected) in [
+            ("N\u{00AD}UL.txt", "nul.txt", "Ｎ\u{00AD}UL.txt"),
+            ("NUL \u{200D}.txt", "nul .txt", "ＮUL \u{200D}.txt"),
+            (
+                "NUL\u{00A0}.\u{200D}x",
+                "nul\u{00A0}.x",
+                "NUL\u{00A0}.\u{200D}x",
+            ),
+            ("NUL.\u{200D}x", "nul.x", "ＮUL.\u{200D}x"),
+        ] {
+            assert_windows_spelling(name, ci_normalized, expected);
         }
     }
 
@@ -403,17 +421,6 @@ mod tests {
             assert_eq!(result.as_ref(), "e\u{0301}");
             #[cfg(not(target_vendor = "apple"))]
             assert_eq!(result.as_ref(), "\u{00E9}");
-        }
-    }
-
-    #[test]
-    fn os_compatible_from_normalized_cs_bom() {
-        for ci in [None, Some("\u{FEFF}hello")] {
-            let result = os_compatible_from_normalized_cs("\u{FEFF}hello", ci).unwrap();
-            #[cfg(target_vendor = "apple")]
-            assert_eq!(result.as_ref(), "hello");
-            #[cfg(not(target_vendor = "apple"))]
-            assert_eq!(result.as_ref(), "\u{FEFF}hello");
         }
     }
 }
