@@ -10,14 +10,13 @@ See the [API documentation](https://docs.rs/normalized-path) for details and exa
 
 ## Changelog
 
-### 0.3.0 (YYYY-MM-DD; MSRV 1.88; Unicode 18.0.0)
+### 0.3.0 (2026-12-10; MSRV 1.88; Unicode 18.0.0)
 
-* **Breaking fix.** `PartialOrd::partial_cmp` and the ordering operators now panic when path elements have different case sensitivities, matching equality and `Ord::cmp`.
-* **Breaking fix.** Normalization strips mixed runs of trailing periods and whitespace after fullwidth-to-ASCII mapping. `ErrorKind::Empty` now also covers `.` and `..`, replacing `CurrentDirectoryMarker` and `ParentDirectoryMarker`.
-* Fixed Windows presentation of DOS device names, including `CONIN$`, `CONOUT$`, and names with spaces before the extension.
-* **Breaking fix.** Case-insensitive normalization now equates spellings where casing a Greek iota subscript moves or drops combining marks.
-* **Breaking fix.** Case-insensitive normalization now honors the 38 historical Georgian letter pairs in the HFS Plus case comparison table.
-* **Breaking fix.** Case-insensitive normalization and Windows device-name matching ignore Unicode default-ignorables. Both modes trim them at the start and after trailing periods or whitespace. Removed `ErrorKind::ContainsBom`.
+* **`normalized()` (CS and CI).** Trim trailing periods (including fullwidth periods) and whitespace in any combination. Also trim Unicode default-ignorables at the start and after trailing periods or whitespace.
+* **`normalized()` (CI only).** Remove all remaining default-ignorables, fix combining mark handling around Greek iotas, and match HFS Plus case-insensitive comparison for 38 historical Georgian letter pairs.
+* On Windows, `os_compatible()` now checks the CI-normalized form for reserved device names, including `CONIN$` and `CONOUT$`. The check also ignores ASCII spaces immediately before the first period, so `NUL .txt` matches `NUL`.
+* `ErrorKind::Empty` replaces `CurrentDirectoryMarker` and `ParentDirectoryMarker` for `.` and `..`. U+FEFF follows the default-ignorable rules, and `ContainsBom` was removed.
+* When case sensitivities differ, `PartialOrd::partial_cmp` now panics, as `PartialEq::eq` and `Ord::cmp` already did.
 
 ### 0.2.1 (2026-10-22; MSRV 1.88; Unicode 18.0.0)
 
